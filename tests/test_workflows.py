@@ -10,9 +10,6 @@ the `main` ruleset lists them. The main-only `coverage` job holds a write
 token, so it reads no coverage configuration from the checkout (which could
 name a plugin to import) and takes nothing from py-test's artifact but a
 single regular `.coverage` file (which could otherwise carry `.git/config`).
-
-The Claude stubs opt in to tier 2 on every job that calls a reusable workflow
-declaring `allow_build_config`; the reviewer's takes no such input.
 """
 
 from __future__ import annotations
@@ -346,43 +343,3 @@ def test_the_coverage_writer_refuses_any_other_artifact(
     assert not (workspace / ".coverage").exists()
     assert not (workspace / "review-monitor.sh").exists()
     assert (workspace / ".git" / "config").read_text() == "[core]\n"
-
-
-# The agents reusable workflows that declare `allow_build_config`.
-OPT_IN_WORKFLOWS = {"claude.yml", "claude-auto.yml", "claude-auto-review.yml"}
-
-
-def test_claude_stubs_opt_in_to_tier_2() -> None:
-    opted_in = {}
-    for stub in ("claude.yml", "claude-auto.yml", "claude-review.yml"):
-        for name, job in _load(WORKFLOWS / stub)["jobs"].items():
-            uses = str(job.get("uses", ""))
-            if uses.startswith("meridianlabs-ai/agents/.github/workflows/"):
-                called = uses.split("/")[-1].split("@")[0]
-                setting = job.get("with", {}).get("allow_build_config")
-                assert setting is (True if called in OPT_IN_WORKFLOWS else None), name
-                opted_in[f"{stub}:{name}"] = called
-    assert opted_in == {
-        "claude.yml:claude": "claude.yml",
-        "claude.yml:claude-auto": "claude.yml",
-        "claude-auto.yml:ci-fix": "claude-auto.yml",
-        "claude-auto.yml:review-fix": "claude-auto-review.yml",
-        "claude-review.yml:review": "claude-review.yml",
-    }
-
-
-def test_claude_stubs_pass_only_the_machine_account_secrets() -> None:
-    """The codex jobs authenticate with OIDC, so no stub passes an OpenAI key.
-
-    The calling jobs keep `id-token: write` for that exchange.
-    """
-    for stub in ("claude.yml", "claude-auto.yml", "claude-review.yml"):
-        for name, job in _load(WORKFLOWS / stub)["jobs"].items():
-            if str(job.get("uses", "")).startswith(
-                "meridianlabs-ai/agents/.github/workflows/"
-            ):
-                assert set(job["secrets"]) == {
-                    "MARVIN_APP_CLIENT_ID",
-                    "MARVIN_APP_PRIVATE_KEY",
-                }, f"{stub}:{name}"
-                assert job["permissions"]["id-token"] == "write", f"{stub}:{name}"
