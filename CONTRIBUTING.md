@@ -62,6 +62,10 @@ make test-all
 Integration tests are marked with the `integration` marker and are skipped by
 default; run them explicitly with `make test-integration`.
 
+Every PR must state that you ran the tests that cover your change, including any
+opt-in suites (slow, API-key, Docker) that cover it, name them, and give their
+results. A PR without that statement is not ready for review.
+
 ## Docs
 
 The docs live in `docs/` and are built with [Quarto](https://quarto.org). The
