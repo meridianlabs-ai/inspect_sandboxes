@@ -60,7 +60,13 @@ make test-all
 ```
 
 Integration tests are marked with the `integration` marker and are skipped by
-default; run them explicitly with `make test-integration`.
+default; run them explicitly with `make test-integration`. They need Modal,
+Daytona and E2B credentials (`python3 -m modal setup`, `DAYTONA_API_KEY`,
+`E2B_API_KEY`).
+
+Every PR must state that you ran the tests that cover your change, including the
+integration tests that cover it, name them, and give their results. A PR without
+that statement is not ready for review.
 
 ## Docs
 
