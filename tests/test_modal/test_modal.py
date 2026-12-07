@@ -1959,9 +1959,8 @@ async def test_exec_no_input_ignores_a_rejected_eof(
 ) -> None:
     """A rejected stdin close neither fails the exec nor re-runs the command.
 
-    Modal may reject the close when the command has already exited; the error
-    used here is a stand-in. If it reached the exec retry, the command would
-    run a second time.
+    If the error reached the exec retry, the command would run a second time.
+    The error used here is a stand-in for any failure of the close.
     """
     processes: list[MagicMock] = []
 

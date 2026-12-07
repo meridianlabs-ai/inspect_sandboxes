@@ -572,7 +572,8 @@ class ModalSandboxEnvironment(SandboxEnvironment):
                 # Close stdin when no chunk carried the EOF: nothing to send,
                 # or an upload that failed part-way. Modal's ContainerProcess
                 # has no kill(), so EOF is what unblocks the process.
-                # Best-effort: the process may already have exited.
+                # Best-effort: a failed close must not fail a command that
+                # never reads stdin, nor mask an upload error.
                 if not eof_sent:
                     try:
                         process.stdin.write_eof()
