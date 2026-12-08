@@ -1957,7 +1957,7 @@ async def test_exec_empty_stdin_sends_eof_only(
 async def test_exec_no_input_ignores_a_rejected_eof(
     sandbox_env: ModalSandboxEnvironment,
 ) -> None:
-    """A rejected stdin close neither fails the exec nor re-runs the command.
+    """A rejected stdin close is traced; it neither fails nor re-runs the command.
 
     If the error reached the exec retry, the command would run a second time.
     The error used here is a stand-in for any failure of the close.
@@ -1979,9 +1979,13 @@ async def test_exec_no_input_ignores_a_rejected_eof(
     sandbox_env.sandbox.exec = MagicMock()
     sandbox_env.sandbox.exec.aio = mock_exec
 
-    result = await sandbox_env.exec(["sh", "-c", "exit 3"])
+    with patch("inspect_sandboxes.modal._modal.trace_message") as trace:
+        result = await sandbox_env.exec(["sh", "-c", "exit 3"])
 
     assert len(processes) == 1
     processes[0].stdin.write_eof.assert_called_once_with()
     processes[0].stdin.drain.aio.assert_awaited_once_with()
     assert (result.returncode, result.stdout, result.stderr) == (3, "out", "err")
+    assert [c.args[2] for c in trace.call_args_list] == [
+        "Could not close stdin: stdin write rejected"
+    ]

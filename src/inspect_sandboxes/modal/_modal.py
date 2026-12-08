@@ -555,7 +555,8 @@ class ModalSandboxEnvironment(SandboxEnvironment):
 
             # Chunk under Modal's stdin buffer cap and drain between chunks;
             # EOF rides along with the last chunk's drain so a small input
-            # still costs a single stdin RPC.
+            # still costs a single stdin RPC. With nothing to send the loop
+            # does not run, and the `finally` below sends the EOF on its own.
             eof_sent = False
             try:
                 for offset in range(0, len(stdin_data), _STDIN_CHUNK_BYTES):
