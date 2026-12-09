@@ -9,12 +9,11 @@ on:
       - main
   workflow_dispatch:
 
-# Read-only for every job that runs code from the checkout: an agent may land
-# build and dependency configuration (pyproject.toml, uv.lock; the tier-2
-# opt-in, meridianlabs-ai/agents design/executed-paths-residual.md), and these
-# jobs run it. The coverage writes happen where no checkout code runs: the PR
-# comment from coverage-comment.yml (workflow_run), the data branch from the
-# `coverage` job below.
+# Read-only for every job that runs code from the checkout: a pull request can
+# change the build and dependency configuration (pyproject.toml, uv.lock), and
+# these jobs run it. The coverage writes happen where no checkout code runs:
+# the PR comment from coverage-comment.yml (workflow_run), the data branch
+# from the `coverage` job below.
 permissions:
   contents: read
 
@@ -150,7 +149,7 @@ jobs:
         env:
           # The action runs `coverage json/html/report` in the checkout, which
           # would read the checkout's coverage configuration and import any
-          # plugins it names. An agent may land pyproject.toml (tier 2), so
+          # plugins it names. A pull request can change pyproject.toml, so
           # coverage reads no configuration here: only this empty file.
           COVERAGE_RCFILE: /dev/null
         with:
