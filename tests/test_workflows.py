@@ -1,8 +1,7 @@
 """Tests for the permissions of .github/workflows/build.yaml.
 
-An agent may land build and dependency configuration (pyproject.toml,
-uv.lock: the tier-2 opt-in, meridianlabs-ai/agents
-design/executed-paths-residual.md), and Build runs it on every same-repo PR.
+A pull request can change the build and dependency configuration
+(pyproject.toml, uv.lock), and Build runs it on every same-repo PR.
 So no Build job that runs anything from the checkout holds a write
 permission or leaves the job token in .git/config; the coverage writes run
 where nothing from the checkout does; and the required check names stay as
