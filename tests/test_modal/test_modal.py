@@ -1674,6 +1674,7 @@ def _capture_exec(
         process.returncode = 0
         process.stdout.read = AsyncMock(return_value="")
         process.stderr.read = AsyncMock(return_value="")
+        process.stdin.drain.aio = AsyncMock()
         process.wait = AsyncMock()
         return process
 
@@ -1937,14 +1938,54 @@ async def test_exec_small_stdin_costs_a_single_drain(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stdin_input", ["", None], ids=["empty", "none"])
 async def test_exec_empty_stdin_sends_eof_only(
-    sandbox_env: ModalSandboxEnvironment,
+    sandbox_env: ModalSandboxEnvironment, stdin_input: str | None
 ) -> None:
+    """Empty input and no input both close stdin, so a reader sees EOF."""
     events: list[str] = []
     received = bytearray()
     _exec_with_fake_stdin(sandbox_env, events, received)
 
-    await sandbox_env.exec(["cat"], input="")
+    await sandbox_env.exec(["cat"], input=stdin_input)
 
     assert bytes(received) == b""
     assert events == ["eof", "drain"]
+
+
+@pytest.mark.asyncio
+async def test_exec_no_input_ignores_a_rejected_eof(
+    sandbox_env: ModalSandboxEnvironment,
+) -> None:
+    """A rejected stdin close is traced; it neither fails nor re-runs the command.
+
+    If the error reached the exec retry, the command would run a second time.
+    The error used here is a stand-in for any failure of the close.
+    """
+    processes: list[MagicMock] = []
+
+    async def mock_exec(*args: Any, **kwargs: Any) -> MagicMock:
+        process = MagicMock()
+        process.returncode = 3
+        process.stdout.read.aio = AsyncMock(return_value="out")
+        process.stderr.read.aio = AsyncMock(return_value="err")
+        process.stdin.drain.aio = AsyncMock(
+            side_effect=modal.exception.ConflictError("stdin write rejected")
+        )
+        process.wait.aio = AsyncMock()
+        processes.append(process)
+        return process
+
+    sandbox_env.sandbox.exec = MagicMock()
+    sandbox_env.sandbox.exec.aio = mock_exec
+
+    with patch("inspect_sandboxes.modal._modal.trace_message") as trace:
+        result = await sandbox_env.exec(["sh", "-c", "exit 3"])
+
+    assert len(processes) == 1
+    processes[0].stdin.write_eof.assert_called_once_with()
+    processes[0].stdin.drain.aio.assert_awaited_once_with()
+    assert (result.returncode, result.stdout, result.stderr) == (3, "out", "err")
+    assert [c.args[2] for c in trace.call_args_list] == [
+        "Could not close stdin: stdin write rejected"
+    ]
