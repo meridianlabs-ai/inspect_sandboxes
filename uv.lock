@@ -1016,7 +1016,7 @@ wheels = [
 
 [[package]]
 name = "e2b"
-version = "2.67.1"
+version = "2.68.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -1032,9 +1032,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wcmatch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/17/2a/7e18e3a8459c1457a4171b44ea12d1946b9d1f985de8ac223c191e1fbbb6/e2b-2.67.1.tar.gz", hash = "sha256:37b69b2c5c4b60cf3689e8dab0c91757b6430b47ebec13d3d57a4a63573f5946", size = 293463, upload-time = "2026-11-30T17:40:49.332Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5c/c4/1ad5c12ef63c52e8826b7e0bbe0f01957f2d8025ea868ecffd1329be99f4/e2b-2.68.0.tar.gz", hash = "sha256:50b35a1c78722acbb04c3682453a2cad7a4a5aa3f6bb2af2204fb781ddfef1d1", size = 296372, upload-time = "2026-12-14T15:24:59.245Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/eb/7a/946927fab4c661941457d9db1100e92a09b9aeec709b626d52e2a86c2103/e2b-2.67.1-py3-none-any.whl", hash = "sha256:e4cc001708f9ae3d7fab2ae6fd353dd6921442416763d2e0858c5c4e6de3091f", size = 459705, upload-time = "2026-11-30T17:40:47.903Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/f4/39736f8f8ba9b6889ff4067e57cf421ed767b09c894c613aa32370cb2fdb/e2b-2.68.0-py3-none-any.whl", hash = "sha256:2317ea809ebc2a95a18f0a4e2123b3efc1eacf5d74f119916f2476e450e8dc37", size = 463584, upload-time = "2026-12-14T15:24:57.283Z" },
 ]
 
 [[package]]
