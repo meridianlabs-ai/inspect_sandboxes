@@ -30,8 +30,8 @@
 | src/inspect\_sandboxes/e2b/\_template.py           |       37 |       37 |        2 |        0 |     0% |    24-121 |
 | src/inspect\_sandboxes/modal/\_\_init\_\_.py       |        0 |        0 |        0 |        0 |   100% |           |
 | src/inspect\_sandboxes/modal/\_compose.py          |      182 |      182 |      114 |        0 |     0% |     1-471 |
-| src/inspect\_sandboxes/modal/\_modal.py            |      347 |      347 |       98 |        0 |     0% |     1-843 |
-| **TOTAL**                                          | **2699** | **2699** |  **842** |    **0** | **0%** |           |
+| src/inspect\_sandboxes/modal/\_modal.py            |      346 |      346 |       96 |        0 |     0% |     1-847 |
+| **TOTAL**                                          | **2698** | **2698** |  **840** |    **0** | **0%** |           |
 
 
 ## Setup coverage badge
