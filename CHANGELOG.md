@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.3](https://github.com/meridianlabs-ai/inspect_sandboxes/compare/v0.6.2...v0.6.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* commands that read stdin no longer hang on Modal when exec is given no input ([#148](https://github.com/meridianlabs-ai/inspect_sandboxes/issues/148)) ([9593746](https://github.com/meridianlabs-ai/inspect_sandboxes/commit/95937464cd33344ff5b97f47472eafd507bd3b20))
+
 ## [0.6.2](https://github.com/meridianlabs-ai/inspect_sandboxes/compare/v0.6.1...v0.6.2) (2026-12-06)
 
 
