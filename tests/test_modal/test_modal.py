@@ -4,6 +4,8 @@ import asyncio
 import importlib
 import shlex
 import subprocess
+import uuid
+import warnings
 from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -1682,6 +1684,206 @@ async def test_connection_surfaces_declared_port(
     host = port.mappings[0]
     assert isinstance(host.host_ip, str) and host.host_ip, "expected a real host"
     assert host.host_port > 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_x_modal_runtime_vm(tmp_path: Path) -> None:
+    """x-modal.runtime='vm' boots Modal's VM runtime and supports exec and file I/O."""
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(
+        """\
+services:
+  default:
+    image: python:3.12-slim
+    command: sleep infinity
+x-modal:
+  runtime: vm
+""",
+        encoding="utf-8",
+    )
+    sandbox_cleanup_startup()
+    envs: dict[str, SandboxEnvironment] = {}
+
+    try:
+        envs = await ModalSandboxEnvironment.sample_init(
+            "test_runtime_vm", str(compose), {}
+        )
+        env = envs["default"]
+
+        # Modal's gVisor runtime reports Linux 4.4 / Google in /proc/version and
+        # rejects PR_SET_SECUREBITS; VM Sandboxes run a full Linux kernel.
+        proc_version = await env.read_file("/proc/version")
+        assert "gvisor" not in proc_version.lower()
+        check = await env.exec(
+            [
+                "python3",
+                "-c",
+                "import ctypes; libc = ctypes.CDLL('libc.so.6', use_errno=True); "
+                "rc = libc.prctl(28, 0xf); print(rc, ctypes.get_errno())",
+            ]
+        )
+        assert check.success, check.stderr
+        assert check.stdout.strip() == "0 0"
+
+        await env.write_file("/tmp/vm-check.txt", "hello-vm")
+        assert await env.read_file("/tmp/vm-check.txt") == "hello-vm"
+    finally:
+        if envs:
+            await ModalSandboxEnvironment.sample_cleanup(
+                "test_runtime_vm", str(compose), envs, False
+            )
+        await ModalSandboxEnvironment.task_cleanup(
+            "test_runtime_vm", None, cleanup=True
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_x_modal_outbound_policy_and_inbound_allowlist(tmp_path: Path) -> None:
+    """x-modal.outbound_policy enforces domain/IP rules without deprecation warnings."""
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(
+        """\
+services:
+  default:
+    image: python:3.12-slim
+    command: sleep infinity
+x-modal:
+  encrypted_ports: [8080]
+  inbound_cidr_allowlist:
+    - "203.0.113.0/24"
+  outbound_policy:
+    routes:
+      - type: tls
+        domains: ["example.com"]
+      - type: ip
+        cidrs: ["1.1.1.1/32"]
+      - type: any
+        block: true
+""",
+        encoding="utf-8",
+    )
+    sandbox_cleanup_startup()
+    envs: dict[str, SandboxEnvironment] = {}
+
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            envs = await ModalSandboxEnvironment.sample_init(
+                "test_outbound_policy", str(compose), {}
+            )
+
+        deprecations = [
+            str(w.message)
+            for w in caught
+            if issubclass(w.category, modal.exception.DeprecationError)
+        ]
+        assert deprecations == []
+
+        env = envs["default"]
+        allowed = await env.exec(
+            [
+                "python3",
+                "-c",
+                "import urllib.request; "
+                "print(urllib.request.urlopen('https://example.com', timeout=10).status)",
+            ]
+        )
+        assert allowed.success, allowed.stderr
+        assert allowed.stdout.strip() == "200"
+
+        blocked = await env.exec(
+            [
+                "python3",
+                "-c",
+                "import urllib.request; "
+                "urllib.request.urlopen('https://iana.org', timeout=5)",
+            ]
+        )
+        assert not blocked.success
+
+        conn = await env.connection()
+        assert conn.ports is not None
+        assert any(p.container_port == 8080 for p in conn.ports)
+    finally:
+        if envs:
+            await ModalSandboxEnvironment.sample_cleanup(
+                "test_outbound_policy", str(compose), envs, False
+            )
+        await ModalSandboxEnvironment.task_cleanup(
+            "test_outbound_policy", None, cleanup=True
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_x_modal_volume_version_mount_and_mismatch(tmp_path: Path) -> None:
+    """x-modal.volumes[].version mounts matching v2 volumes and rejects v1 mismatch."""
+    vol_name = f"inspect-test-vol-{uuid.uuid4().hex[:8]}"
+    vol = modal.Volume.from_name(vol_name, version=2, create_if_missing=True)
+    await vol.hydrate.aio()
+
+    (tmp_path / "v2").mkdir()
+    compose_v2 = tmp_path / "v2" / "compose.yaml"
+    compose_v2.write_text(
+        f"""\
+services:
+  default:
+    image: python:3.12-slim
+    command: sleep infinity
+x-modal:
+  volumes:
+    - name: {vol_name}
+      mount_path: /mnt/test-vol
+      read_only: true
+      version: 2
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "v1").mkdir()
+    compose_v1 = tmp_path / "v1" / "compose.yaml"
+    compose_v1.write_text(
+        f"""\
+services:
+  default:
+    image: python:3.12-slim
+    command: sleep infinity
+x-modal:
+  volumes:
+    - name: {vol_name}
+      mount_path: /mnt/test-vol
+      read_only: true
+      version: 1
+""",
+        encoding="utf-8",
+    )
+
+    sandbox_cleanup_startup()
+    envs: dict[str, SandboxEnvironment] = {}
+    try:
+        envs = await ModalSandboxEnvironment.sample_init(
+            "test_vol_version", str(compose_v2), {}
+        )
+        ro_check = await envs["default"].exec(
+            ["sh", "-c", "touch /mnt/test-vol/probe 2>&1"]
+        )
+        assert not ro_check.success
+        assert "Read-only file system" in ro_check.stdout
+
+        with pytest.raises(modal.exception.InvalidError, match="version v2"):
+            await ModalSandboxEnvironment.sample_init(
+                "test_vol_version_mismatch", str(compose_v1), {}
+            )
+    finally:
+        if envs:
+            await ModalSandboxEnvironment.sample_cleanup(
+                "test_vol_version", str(compose_v2), envs, False
+            )
+        await ModalSandboxEnvironment.task_cleanup(
+            "test_vol_version", None, cleanup=True
+        )
+        await modal.Volume.objects.delete.aio(vol_name)
 
 
 def _modal_sandbox_private(name: str) -> Any:
