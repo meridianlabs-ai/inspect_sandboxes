@@ -342,9 +342,11 @@ class ModalSandboxEnvironment(SandboxEnvironment):
                     "distinct mount_path."
                 )
             sandbox_kwargs["volumes"] = {
-                spec.mount_path: modal.Volume.from_name(spec.name).with_mount_options(
-                    read_only=spec.read_only
-                )
+                spec.mount_path: (
+                    modal.Volume.from_name(spec.name, version=spec.version)
+                    if spec.version is not None
+                    else modal.Volume.from_name(spec.name)
+                ).with_mount_options(read_only=spec.read_only)
                 for spec in modal_params.volumes
             }
 

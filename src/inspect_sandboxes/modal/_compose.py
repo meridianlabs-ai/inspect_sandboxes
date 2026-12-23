@@ -2,7 +2,7 @@ import shlex
 from dataclasses import dataclass, field
 from logging import getLogger
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import modal
 from inspect_ai.util import ComposeConfig, ComposeService, warn_once
@@ -32,11 +32,12 @@ _HEADER_REPLACEMENT_KEYS = frozenset({"headers", "secret"})
 
 
 class ModalVolumeSpec(NamedTuple):
-    """A named Modal Volume and its read-only sandbox mount."""
+    """A named Modal Volume and its sandbox mount options."""
 
     name: str
     mount_path: str
     read_only: bool = False
+    version: Literal[1, 2] | None = None
 
 
 @dataclass
@@ -259,10 +260,11 @@ def _apply_modal_extensions(
         - verbose (bool): Enable verbose logging
         - experimental_options (dict[str, Any]): Experimental Modal Sandbox options
         - secrets (str | list[str]): Modal secret name(s) to attach
-        - volumes (list[dict[str, str | bool]]): Named Modal Volumes to attach.
+        - volumes (list[dict[str, str | bool | int]]): Named Modal Volumes to attach.
           Each entry requires `name` and `mount_path`; `read_only` defaults to
-          `False`. Volumes are resolved at sandbox creation so missing volumes
-          fail loudly.
+          `False` and optional `version` (`1` or `2`) validates the VolumeFS
+          backend version. Volumes are resolved at sandbox creation so missing
+          volumes fail loudly.
         - image_registry_secret (str): Modal secret name holding registry credentials,
           used for the image PULL (see convert_compose_to_modal_params). Not applied here.
 
@@ -398,6 +400,17 @@ def _parse_modal_volume_spec(entry: Any) -> ModalVolumeSpec:
         raise ValueError(
             f"x-modal.volumes entry is missing required key(s) {sorted(missing_keys)}"
         )
+    version = entry.get("version")
+    if version is not None:
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise TypeError(
+                "x-modal.volumes entry 'version' must be 1 or 2, got "
+                f"{type(version).__name__}"
+            )
+        if version not in (1, 2):
+            raise ValueError(
+                f"x-modal.volumes entry 'version' must be 1 or 2, got {version!r}"
+            )
     return ModalVolumeSpec(**entry)
 
 

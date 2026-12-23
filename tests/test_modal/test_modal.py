@@ -340,6 +340,61 @@ async def test_sample_init_mounts_compose_volumes_read_only(
     assert sandbox_kwargs["volumes"] == {"/opt/agent-cli/claude": mounted_volume}
 
 
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.asyncio
+async def test_sample_init_forwards_compose_volume_version(
+    version: int,
+    mock_modal_app: MagicMock,
+    mock_modal_sandbox: MagicMock,
+) -> None:
+    """sample_init forwards x-modal.volumes[].version to modal.Volume.from_name."""
+    config = ComposeConfig(
+        services={"default": ComposeService(image="python:3.12")},
+        **{
+            "x-modal": {
+                "volumes": [
+                    {
+                        "name": "osworld-vm-images",
+                        "mount_path": "/vm",
+                        "read_only": True,
+                        "version": version,
+                    }
+                ]
+            }
+        },
+    )
+    volume = MagicMock()
+    mounted_volume = MagicMock()
+    volume.with_mount_options.return_value = mounted_volume
+
+    with (
+        patch.object(
+            ModalSandboxEnvironment,
+            "_lookup_app",
+            new_callable=AsyncMock,
+            return_value=mock_modal_app,
+        ),
+        patch.object(
+            ModalSandboxEnvironment,
+            "_create_sandbox",
+            new_callable=AsyncMock,
+            return_value=mock_modal_sandbox,
+        ) as mock_create,
+        patch("inspect_sandboxes.modal._compose.modal.Image.from_registry"),
+        patch(
+            "inspect_sandboxes.modal._modal.modal.Volume.from_name",
+            return_value=volume,
+        ) as mock_volume_from_name,
+    ):
+        await ModalSandboxEnvironment.task_init("test_task", None)
+        await ModalSandboxEnvironment.sample_init("test_task", config, {})
+
+    mock_volume_from_name.assert_called_once_with("osworld-vm-images", version=version)
+    volume.with_mount_options.assert_called_once_with(read_only=True)
+    (_, sandbox_kwargs), _ = mock_create.call_args
+    assert sandbox_kwargs["volumes"] == {"/vm": mounted_volume}
+
+
 @pytest.mark.asyncio
 async def test_sample_init_rejects_duplicate_volume_mount_paths(
     mock_modal_app: MagicMock,

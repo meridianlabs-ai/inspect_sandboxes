@@ -1,7 +1,7 @@
 """Tests for Modal compose configuration conversion."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import MagicMock, call, patch
 
 import modal
@@ -693,6 +693,67 @@ class TestModalVolumeValidation:
 
         with patch("inspect_sandboxes.modal._compose.modal.Image"):
             with pytest.raises(ValueError, match="x-modal.volumes"):
+                convert_compose_to_modal_params(config, None)
+
+    @pytest.mark.parametrize("version", [1, 2, None])
+    def test_version_accepted(self, version: Literal[1, 2] | None) -> None:
+        """Optional version accepts 1, 2, or None."""
+        config = self._config(
+            [
+                {
+                    "name": "osworld-vm-images",
+                    "mount_path": "/vm",
+                    "read_only": True,
+                    "version": version,
+                }
+            ]
+        )
+
+        with patch("inspect_sandboxes.modal._compose.modal.Image") as mock_image:
+            mock_image.from_registry.side_effect = lambda image: f"registry:{image}"
+            params = convert_compose_to_modal_params(config, None)
+
+        assert params.volumes == [
+            ModalVolumeSpec(
+                name="osworld-vm-images",
+                mount_path="/vm",
+                read_only=True,
+                version=version,
+            )
+        ]
+
+    @pytest.mark.parametrize("version", [True, False, "2", 2.0, [2]])
+    def test_non_int_version_raises_type_error(self, version: object) -> None:
+        """Non-int version (including bool) raises TypeError naming x-modal.volumes."""
+        config = self._config(
+            [
+                {
+                    "name": "osworld-vm-images",
+                    "mount_path": "/vm",
+                    "version": version,
+                }
+            ]
+        )
+
+        with patch("inspect_sandboxes.modal._compose.modal.Image"):
+            with pytest.raises(TypeError, match="x-modal.volumes.*version"):
+                convert_compose_to_modal_params(config, None)
+
+    @pytest.mark.parametrize("version", [0, -1, 3])
+    def test_unsupported_version_raises_value_error(self, version: int) -> None:
+        """Unsupported integer version raises ValueError naming x-modal.volumes."""
+        config = self._config(
+            [
+                {
+                    "name": "osworld-vm-images",
+                    "mount_path": "/vm",
+                    "version": version,
+                }
+            ]
+        )
+
+        with patch("inspect_sandboxes.modal._compose.modal.Image"):
+            with pytest.raises(ValueError, match="x-modal.volumes.*1 or 2"):
                 convert_compose_to_modal_params(config, None)
 
 

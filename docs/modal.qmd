@@ -103,7 +103,7 @@ The top-level `x-modal` key on a compose file passes settings to [`modal.Sandbox
 | `cidr_allowlist` | list[str] | `None` | *(Deprecated by Modal)* CIDR blocks the sandbox is allowed to reach. Prefer `outbound_policy`. |
 | `secrets` | str or list[str] | `None` | Name(s) of Modal secrets to inject as environment variables. |
 | `image_registry_secret` | str | `None` | Name of a Modal secret holding registry credentials, used to authenticate the image pull for `image:`-based services (private registries). Distinct from `secrets`, which has no effect on the pull. Not supported with `build:`. |
-| `volumes` | list[{`name`, `mount_path`, `read_only`}] | `[]` | Named Modal Volumes mounted at their declared paths. A missing Volume makes sandbox creation fail; it is never created implicitly. |
+| `volumes` | list[{`name`, `mount_path`, `read_only`, `version`}] | `[]` | Named Modal Volumes mounted at their declared paths. Optional `version` (`1` or `2`) validates the VolumeFS backend version on mount. A missing Volume makes sandbox creation fail; it is never created implicitly. |
 | `pty` | bool | `False` | Enable a pseudo-TTY. |
 | `encrypted_ports` | list[int] | `[]` | Ports to tunnel into the sandbox over TLS. |
 | `h2_ports` | list[int] | `[]` | Encrypted ports to tunnel via HTTP/2. |
