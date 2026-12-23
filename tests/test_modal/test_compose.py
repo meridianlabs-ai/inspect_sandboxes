@@ -123,6 +123,7 @@ def test_service_to_gpu(
                     "unencrypted_ports": [80],
                     "custom_domain": "example.com",
                     "experimental_options": {"vm_runtime": True},
+                    "runtime": "vm",
                     "verbose": True,
                 }
             },
@@ -139,6 +140,7 @@ def test_service_to_gpu(
                 "unencrypted_ports": [80],
                 "custom_domain": "example.com",
                 "experimental_options": {"vm_runtime": True},
+                "runtime": "vm",
                 "verbose": True,
             },
         ),
@@ -189,6 +191,28 @@ def test_apply_modal_extensions_rejects_invalid_experimental_options(
         TypeError, match="x-modal.experimental_options must be a mapping"
     ):
         _apply_modal_extensions({}, {"x-modal": {"experimental_options": value}})
+
+
+@pytest.mark.parametrize("runtime", ["gvisor", "vm"])
+def test_apply_modal_extensions_runtime(runtime: str) -> None:
+    """Test x-modal.runtime accepts valid Modal Sandbox runtimes."""
+    params: dict[str, Any] = {}
+    _apply_modal_extensions(params, {"x-modal": {"runtime": runtime}})
+    assert params["runtime"] == runtime
+
+
+@pytest.mark.parametrize("value", [True, 1, ["vm"], {"runtime": "vm"}])
+def test_apply_modal_extensions_rejects_non_string_runtime(value: object) -> None:
+    """Test x-modal.runtime rejects non-string values."""
+    with pytest.raises(TypeError, match="x-modal.runtime"):
+        _apply_modal_extensions({}, {"x-modal": {"runtime": value}})
+
+
+@pytest.mark.parametrize("value", ["", "docker", "VM", "firecracker"])
+def test_apply_modal_extensions_rejects_unknown_runtime(value: str) -> None:
+    """Test x-modal.runtime rejects unsupported runtime names."""
+    with pytest.raises(ValueError, match="x-modal.runtime"):
+        _apply_modal_extensions({}, {"x-modal": {"runtime": value}})
 
 
 @pytest.mark.parametrize(

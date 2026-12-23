@@ -19,6 +19,7 @@ logger = getLogger(__name__)
 # x-modal keys that declare tunnels. If any is set, it overrides the ports
 # translated from service.ports (these extensions are explicit overrides).
 _MODAL_PORT_KEYS = ("encrypted_ports", "h2_ports", "unencrypted_ports")
+_MODAL_RUNTIMES = frozenset({"gvisor", "vm"})
 
 
 class ModalVolumeSpec(NamedTuple):
@@ -232,6 +233,7 @@ def _apply_modal_extensions(
         - timeout (int): Sandbox timeout in seconds
         - cloud (str): Cloud provider ("aws", "gcp", "oci", "auto")
         - region (str | list[str]): Cloud region(s) to use
+        - runtime (str): Sandbox runtime ("gvisor" or "vm")
         - idle_timeout (int): Idle timeout in seconds
         - pty (bool): Enable pseudo-TTY for interactive sessions
         - encrypted_ports (list[int]): HTTPS ports for web services
@@ -281,6 +283,7 @@ def _apply_modal_extensions(
         "idle_timeout",
         "pty",
         "region",
+        "runtime",
         "timeout",
         "unencrypted_ports",
         "verbose",
@@ -295,6 +298,19 @@ def _apply_modal_extensions(
                 if not isinstance(secrets, list):
                     secrets = [secrets]
                 params[key] = [modal.Secret.from_name(s) for s in secrets]
+            elif key == "runtime":
+                runtime = modal_extensions[key]
+                if not isinstance(runtime, str):
+                    raise TypeError(
+                        "x-modal.runtime must be a string ('gvisor' or 'vm'), got "
+                        f"{type(runtime).__name__}"
+                    )
+                if runtime not in _MODAL_RUNTIMES:
+                    raise ValueError(
+                        f"x-modal.runtime must be one of {sorted(_MODAL_RUNTIMES)}, "
+                        f"got {runtime!r}"
+                    )
+                params[key] = runtime
             elif key == "experimental_options":
                 options = modal_extensions[key]
                 if not isinstance(options, dict):

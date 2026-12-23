@@ -96,6 +96,7 @@ The top-level `x-modal` key on a compose file passes settings to [`modal.Sandbox
 | `gpu` | str | `None` | GPU type, e.g. `"A10G"`, `"A100"`, `"T4"`, `"H100"`, `"ANY"`, or with a count like `"A10G:2"`. Overrides the GPU type derived from compose `deploy.resources`. |
 | `cloud` | str | `None` | Cloud provider: `"aws"`, `"gcp"`, `"oci"`, or `"auto"`. |
 | `region` | str or list[str] | `None` | Region or regions to run the sandbox on. |
+| `runtime` | str | `None` | Sandbox runtime: `"gvisor"` (default) or `"vm"` (full Linux kernel, required for workloads such as Docker or systemd). |
 | `block_network` | bool | `False` | Block all network access from the sandbox. |
 | `cidr_allowlist` | list[str] | `None` | CIDR blocks the sandbox is allowed to reach. `None` allows all. |
 | `secrets` | str or list[str] | `None` | Name(s) of Modal secrets to inject as environment variables. |
@@ -131,16 +132,15 @@ x-modal:
   secrets: ["openai-api-key"]
 ```
 
-Use Modal's beta [VM Sandbox runtime](https://modal.com/docs/guide/vm-sandboxes)
-for workloads that require a real Linux kernel rather than gVisor:
+Use Modal's [VM Sandbox runtime](https://modal.com/docs/guide/vm-sandboxes)
+for workloads that require a full Linux kernel rather than gVisor:
 
 ```yaml
 x-modal:
-  experimental_options:
-    vm_runtime: true
+  runtime: vm
 ```
 
-VM Sandboxes are in beta, use a different resource model, and do not support GPUs.
+VM Sandboxes use a different resource model and do not support GPUs.
 
 Unsupported Modal parameters (require SDK objects, not compose-representable): `network_file_systems`, `proxy`.
 
