@@ -96,11 +96,14 @@ The top-level `x-modal` key on a compose file passes settings to [`modal.Sandbox
 | `gpu` | str | `None` | GPU type, e.g. `"A10G"`, `"A100"`, `"T4"`, `"H100"`, `"ANY"`, or with a count like `"A10G:2"`. Overrides the GPU type derived from compose `deploy.resources`. |
 | `cloud` | str | `None` | Cloud provider: `"aws"`, `"gcp"`, `"oci"`, or `"auto"`. |
 | `region` | str or list[str] | `None` | Region or regions to run the sandbox on. |
+| `runtime` | str | `None` | Sandbox runtime: `"gvisor"` (default) or `"vm"` (full Linux kernel, required for workloads such as Docker or systemd). |
 | `block_network` | bool | `False` | Block all network access from the sandbox. |
-| `cidr_allowlist` | list[str] | `None` | CIDR blocks the sandbox is allowed to reach. `None` allows all. |
+| `outbound_policy` | dict | `None` | Route-based outbound network policy (`allow_tls_decryption`, `routes` of `tls`, `https`, `ip`, and trailing `any` entries). A trailing `block: true` route also filters DNS for domains not matched by a `tls` or `https` route. Replaces `cidr_allowlist`. |
+| `inbound_cidr_allowlist` | list[str] | `None` | Non-empty list of CIDR blocks allowed to connect inbound to encrypted sandbox tunnels (`encrypted_ports` / `h2_ports`). Cannot be combined with `unencrypted_ports` or Compose `ports:`. `None` allows all. |
+| `cidr_allowlist` | list[str] | `None` | *(Deprecated by Modal)* CIDR blocks the sandbox is allowed to reach. Prefer `outbound_policy`. |
 | `secrets` | str or list[str] | `None` | Name(s) of Modal secrets to inject as environment variables. |
 | `image_registry_secret` | str | `None` | Name of a Modal secret holding registry credentials, used to authenticate the image pull for `image:`-based services (private registries). Distinct from `secrets`, which has no effect on the pull. Not supported with `build:`. |
-| `volumes` | list[{`name`, `mount_path`, `read_only`}] | `[]` | Named Modal Volumes mounted at their declared paths. A missing Volume makes sandbox creation fail; it is never created implicitly. |
+| `volumes` | list[{`name`, `mount_path`, `read_only`, `version`}] | `[]` | Named Modal Volumes mounted at their declared paths. Optional `version` (`1` or `2`) validates the VolumeFS backend version on mount. A missing Volume makes sandbox creation fail; it is never created implicitly. |
 | `pty` | bool | `False` | Enable a pseudo-TTY. |
 | `encrypted_ports` | list[int] | `[]` | Ports to tunnel into the sandbox over TLS. |
 | `h2_ports` | list[int] | `[]` | Encrypted ports to tunnel via HTTP/2. |
@@ -131,18 +134,50 @@ x-modal:
   secrets: ["openai-api-key"]
 ```
 
-Use Modal's beta [VM Sandbox runtime](https://modal.com/docs/guide/vm-sandboxes)
-for workloads that require a real Linux kernel rather than gVisor:
+Use Modal's [VM Sandbox runtime](https://modal.com/docs/guide/vm-sandboxes)
+for workloads that require a full Linux kernel rather than gVisor:
 
 ```yaml
 x-modal:
-  experimental_options:
-    vm_runtime: true
+  runtime: vm
 ```
 
-VM Sandboxes are in beta, use a different resource model, and do not support GPUs.
+VM Sandboxes use a different resource model and do not support GPUs.
 
-Unsupported Modal parameters (require SDK objects, not compose-representable): `network_file_systems`, `proxy`.
+Restrict outbound traffic to specific domains or CIDRs with `outbound_policy`
+(the last route must be `type: any`, with `block: true` to block unmatched traffic):
+
+```yaml
+x-modal:
+  outbound_policy:
+    routes:
+      - type: tls
+        domains: ["github.com", "*.github.com", "pypi.org"]
+      - type: ip
+        cidrs: ["203.0.113.0/24"]
+      - type: any
+        block: true
+```
+
+For HTTPS header injection backed by a Modal secret, set `allow_tls_decryption: true`
+and use a `type: https` route:
+
+```yaml
+x-modal:
+  outbound_policy:
+    allow_tls_decryption: true
+    routes:
+      - type: https
+        domains: ["api.example.com"]
+        header_replacements:
+          - secret: api-token
+            headers:
+              Authorization: "Bearer $API_TOKEN"
+      - type: any
+        block: true
+```
+
+Unsupported Modal parameters (require SDK objects, not compose-representable): `proxy`, `readiness_probe`.
 
 ## Finding sandboxes
 

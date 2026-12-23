@@ -1,9 +1,10 @@
 """Tests for Modal compose configuration conversion."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import MagicMock, call, patch
 
+import modal
 import pytest
 from inspect_ai.util import (
     ComposeConfig,
@@ -123,6 +124,7 @@ def test_service_to_gpu(
                     "unencrypted_ports": [80],
                     "custom_domain": "example.com",
                     "experimental_options": {"vm_runtime": True},
+                    "runtime": "vm",
                     "verbose": True,
                 }
             },
@@ -139,6 +141,7 @@ def test_service_to_gpu(
                 "unencrypted_ports": [80],
                 "custom_domain": "example.com",
                 "experimental_options": {"vm_runtime": True},
+                "runtime": "vm",
                 "verbose": True,
             },
         ),
@@ -189,6 +192,28 @@ def test_apply_modal_extensions_rejects_invalid_experimental_options(
         TypeError, match="x-modal.experimental_options must be a mapping"
     ):
         _apply_modal_extensions({}, {"x-modal": {"experimental_options": value}})
+
+
+@pytest.mark.parametrize("runtime", ["gvisor", "vm"])
+def test_apply_modal_extensions_runtime(runtime: str) -> None:
+    """Test x-modal.runtime accepts valid Modal Sandbox runtimes."""
+    params: dict[str, Any] = {}
+    _apply_modal_extensions(params, {"x-modal": {"runtime": runtime}})
+    assert params["runtime"] == runtime
+
+
+@pytest.mark.parametrize("value", [True, 1, ["vm"], {"runtime": "vm"}])
+def test_apply_modal_extensions_rejects_non_string_runtime(value: object) -> None:
+    """Test x-modal.runtime rejects non-string values."""
+    with pytest.raises(TypeError, match="x-modal.runtime"):
+        _apply_modal_extensions({}, {"x-modal": {"runtime": value}})
+
+
+@pytest.mark.parametrize("value", ["", "docker", "VM", "firecracker"])
+def test_apply_modal_extensions_rejects_unknown_runtime(value: str) -> None:
+    """Test x-modal.runtime rejects unsupported runtime names."""
+    with pytest.raises(ValueError, match="x-modal.runtime"):
+        _apply_modal_extensions({}, {"x-modal": {"runtime": value}})
 
 
 @pytest.mark.parametrize(
@@ -668,6 +693,67 @@ class TestModalVolumeValidation:
             with pytest.raises(ValueError, match="x-modal.volumes"):
                 convert_compose_to_modal_params(config, None)
 
+    @pytest.mark.parametrize("version", [1, 2, None])
+    def test_version_accepted(self, version: Literal[1, 2] | None) -> None:
+        """Optional version accepts 1, 2, or None."""
+        config = self._config(
+            [
+                {
+                    "name": "osworld-vm-images",
+                    "mount_path": "/vm",
+                    "read_only": True,
+                    "version": version,
+                }
+            ]
+        )
+
+        with patch("inspect_sandboxes.modal._compose.modal.Image") as mock_image:
+            mock_image.from_registry.side_effect = lambda image: f"registry:{image}"
+            params = convert_compose_to_modal_params(config, None)
+
+        assert params.volumes == [
+            ModalVolumeSpec(
+                name="osworld-vm-images",
+                mount_path="/vm",
+                read_only=True,
+                version=version,
+            )
+        ]
+
+    @pytest.mark.parametrize("version", [True, False, "2", 2.0, [2]])
+    def test_non_int_version_raises_type_error(self, version: object) -> None:
+        """Non-int version (including bool) raises TypeError naming x-modal.volumes."""
+        config = self._config(
+            [
+                {
+                    "name": "osworld-vm-images",
+                    "mount_path": "/vm",
+                    "version": version,
+                }
+            ]
+        )
+
+        with patch("inspect_sandboxes.modal._compose.modal.Image"):
+            with pytest.raises(TypeError, match="x-modal.volumes.*version"):
+                convert_compose_to_modal_params(config, None)
+
+    @pytest.mark.parametrize("version", [0, -1, 3])
+    def test_unsupported_version_raises_value_error(self, version: int) -> None:
+        """Unsupported integer version raises ValueError naming x-modal.volumes."""
+        config = self._config(
+            [
+                {
+                    "name": "osworld-vm-images",
+                    "mount_path": "/vm",
+                    "version": version,
+                }
+            ]
+        )
+
+        with patch("inspect_sandboxes.modal._compose.modal.Image"):
+            with pytest.raises(ValueError, match="x-modal.volumes.*1 or 2"):
+                convert_compose_to_modal_params(config, None)
+
 
 def test_service_ports_translated_to_unencrypted_ports() -> None:
     """service.ports container side defaults into unencrypted_ports."""
@@ -963,3 +1049,597 @@ class TestImageRegistrySecret:
 
         with pytest.raises(TypeError):
             convert_compose_to_modal_params(config, None)
+
+
+def test_cidr_allowlist_emits_deprecation_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Deprecated x-modal.cidr_allowlist still forwards and warns once."""
+    params: dict[str, Any] = {}
+    with caplog.at_level("WARNING"):
+        _apply_modal_extensions(params, {"x-modal": {"cidr_allowlist": ["10.0.0.0/8"]}})
+    assert params["cidr_allowlist"] == ["10.0.0.0/8"]
+    messages = " ".join(r.message for r in caplog.records)
+    assert "outbound_policy" in messages
+    assert "DNS" in messages
+
+
+def test_empty_cidr_allowlist_warns_with_any_block_migration(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Empty cidr_allowlist advises a single blocking any route (not an empty ip route)."""
+    params: dict[str, Any] = {}
+    with caplog.at_level("WARNING"):
+        _apply_modal_extensions(params, {"x-modal": {"cidr_allowlist": []}})
+    assert params["cidr_allowlist"] == []
+    messages = " ".join(r.message for r in caplog.records)
+    assert "outbound_policy" in messages
+    assert "'ip' route" not in messages
+    assert "block: true" in messages
+
+
+def test_inbound_cidr_allowlist_with_encrypted_ports() -> None:
+    """inbound_cidr_allowlist works alongside encrypted_ports and h2_ports."""
+    params: dict[str, Any] = {}
+    _apply_modal_extensions(
+        params,
+        {
+            "x-modal": {
+                "encrypted_ports": [8080],
+                "inbound_cidr_allowlist": ["203.0.113.0/24"],
+            }
+        },
+    )
+    assert params["encrypted_ports"] == [8080]
+    assert params["inbound_cidr_allowlist"] == ["203.0.113.0/24"]
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        ("10.0.0.0/8", r"x-modal\.inbound_cidr_allowlist.*got str"),
+        (123, r"x-modal\.inbound_cidr_allowlist.*got int"),
+        ([123], r"x-modal\.inbound_cidr_allowlist\[0\].*got int"),
+        ({"cidr": "10.0.0.0/8"}, r"x-modal\.inbound_cidr_allowlist.*got dict"),
+    ],
+)
+def test_inbound_cidr_allowlist_rejects_non_string_list(
+    value: object, match: str
+) -> None:
+    """A bare string or non-string element raises a TypeError naming the bad value."""
+    with pytest.raises(TypeError, match=match):
+        _apply_modal_extensions({}, {"x-modal": {"inbound_cidr_allowlist": value}})
+
+
+def test_inbound_cidr_allowlist_rejects_empty_list() -> None:
+    """Empty inbound_cidr_allowlist would fail open on Modal; reject it."""
+    with pytest.raises(ValueError, match="x-modal.inbound_cidr_allowlist"):
+        _apply_modal_extensions({}, {"x-modal": {"inbound_cidr_allowlist": []}})
+
+
+def test_inbound_cidr_allowlist_rejects_unencrypted_ports() -> None:
+    """Modal does not enforce inbound_cidr_allowlist on unencrypted_ports."""
+    with pytest.raises(ValueError, match="unencrypted_ports"):
+        _apply_modal_extensions(
+            {},
+            {
+                "x-modal": {
+                    "unencrypted_ports": [8080],
+                    "inbound_cidr_allowlist": ["203.0.113.0/24"],
+                }
+            },
+        )
+
+
+def test_inbound_cidr_allowlist_rejects_compose_service_ports() -> None:
+    """Compose service.ports defaults to unencrypted_ports; reject with inbound allowlist."""
+    config = ComposeConfig(
+        services={"default": ComposeService(image="python:3.12", ports=["8080:8080"])},
+        **{"x-modal": {"inbound_cidr_allowlist": ["203.0.113.0/24"]}},
+    )
+    with patch("inspect_sandboxes.modal._compose.modal.Image.from_registry"):
+        with pytest.raises(ValueError, match="encrypted_ports"):
+            convert_compose_to_modal_params(config, None)
+
+
+def test_inbound_cidr_allowlist_allows_compose_ports_overridden_by_encrypted_ports() -> (
+    None
+):
+    """Overriding service.ports with x-modal.encrypted_ports clears unencrypted_ports."""
+    config = ComposeConfig(
+        services={"default": ComposeService(image="python:3.12", ports=["8080:8080"])},
+        **{
+            "x-modal": {
+                "encrypted_ports": [8080],
+                "inbound_cidr_allowlist": ["203.0.113.0/24"],
+            }
+        },
+    )
+    with patch("inspect_sandboxes.modal._compose.modal.Image.from_registry"):
+        result = convert_compose_to_modal_params(config, None)
+    assert "unencrypted_ports" not in result.kwargs
+    assert result.kwargs["encrypted_ports"] == [8080]
+    assert result.kwargs["inbound_cidr_allowlist"] == ["203.0.113.0/24"]
+
+
+class TestModalOutboundPolicy:
+    """Compose x-modal.outbound_policy translates to modal.OutboundPolicy."""
+
+    @staticmethod
+    def _config(tmp_path: Path, x_modal_yaml: str) -> ComposeConfig:
+        compose = tmp_path / "compose.yaml"
+        _ = compose.write_text(
+            "services:\n  default:\n    image: python:3.12\n" + x_modal_yaml,
+            encoding="utf-8",
+        )
+        return parse_compose_yaml(str(compose), multiple_services=False)
+
+    def test_tls_ip_and_any_block_routes(self, tmp_path: Path) -> None:
+        """TLS, IP, and blocking any routes pass exact args to modal.OutboundPolicy."""
+        config = self._config(
+            tmp_path,
+            """\
+x-modal:
+  outbound_policy:
+    routes:
+      - type: tls
+        domains: ["github.com", "*.github.com"]
+      - type: ip
+        cidrs: ["203.0.113.0/24"]
+      - type: any
+        block: true
+""",
+        )
+        tls_route = MagicMock(name="tls-route")
+        ip_route = MagicMock(name="ip-route")
+        any_route = MagicMock(name="any-route")
+        any_blocked = MagicMock(name="any-blocked")
+        any_route.block.return_value = any_blocked
+        policy_obj = MagicMock(name="policy")
+
+        with (
+            patch(
+                "inspect_sandboxes.modal._compose.modal.Image.from_registry",
+                return_value="img",
+            ),
+            patch("inspect_sandboxes.modal._compose.modal.OutboundRoute") as mock_route,
+            patch(
+                "inspect_sandboxes.modal._compose.modal.OutboundPolicy",
+                return_value=policy_obj,
+            ) as mock_policy,
+        ):
+            mock_route.tls.return_value = tls_route
+            mock_route.ip.return_value = ip_route
+            mock_route.any.return_value = any_route
+            result = convert_compose_to_modal_params(config, None)
+
+        mock_route.tls.assert_called_once_with(domains=["github.com", "*.github.com"])
+        mock_route.ip.assert_called_once_with(cidrs=["203.0.113.0/24"])
+        mock_route.any.assert_called_once_with()
+        any_route.block.assert_called_once_with()
+        mock_policy.assert_called_once_with(
+            allow_tls_decryption=False,
+            routes=[tls_route, ip_route, any_blocked],
+        )
+        assert result.kwargs["outbound_policy"] is policy_obj
+
+    def test_constructs_real_modal_outbound_policy(self, tmp_path: Path) -> None:
+        """Public Modal SDK constructors accept the translated routes and options."""
+        config = self._config(
+            tmp_path,
+            """\
+x-modal:
+  outbound_policy:
+    allow_tls_decryption: true
+    routes:
+      - type: https
+        domains: ["api.example.com"]
+        header_replacements:
+          - secret: api-token
+            headers:
+              Authorization: "Bearer $API_TOKEN"
+      - type: tls
+        domains: ["example.com"]
+      - type: ip
+        cidrs: ["203.0.113.0/24"]
+      - type: any
+        block: true
+""",
+        )
+        with patch(
+            "inspect_sandboxes.modal._compose.modal.Image.from_registry",
+            return_value="img",
+        ):
+            result = convert_compose_to_modal_params(config, None)
+
+        assert isinstance(result.kwargs["outbound_policy"], modal.OutboundPolicy)
+
+    def test_any_route_defaults_to_allow_when_block_omitted(self) -> None:
+        """Omitting block on an any route leaves traffic unblocked."""
+        any_route = MagicMock(name="any-route")
+        policy_obj = MagicMock(name="policy")
+        params: dict[str, Any] = {}
+
+        with (
+            patch("inspect_sandboxes.modal._compose.modal.OutboundRoute") as mock_route,
+            patch(
+                "inspect_sandboxes.modal._compose.modal.OutboundPolicy",
+                return_value=policy_obj,
+            ) as mock_policy,
+        ):
+            mock_route.any.return_value = any_route
+            _apply_modal_extensions(
+                params,
+                {
+                    "x-modal": {
+                        "outbound_policy": {
+                            "allow_tls_decryption": None,
+                            "routes": [{"type": "any"}],
+                        }
+                    }
+                },
+            )
+
+        any_route.block.assert_not_called()
+        mock_policy.assert_called_once_with(
+            allow_tls_decryption=False, routes=[any_route]
+        )
+        assert params["outbound_policy"] is policy_obj
+
+    def test_https_route_with_header_replacements_and_secret(
+        self, tmp_path: Path
+    ) -> None:
+        """HTTPS routes resolve named secrets and pass header replacements."""
+        config = self._config(
+            tmp_path,
+            """\
+x-modal:
+  outbound_policy:
+    allow_tls_decryption: true
+    routes:
+      - type: https
+        domains: ["api.example.com"]
+        header_replacements:
+          - secret: api-token
+            headers:
+              Authorization: "Bearer $API_TOKEN"
+          - headers:
+              X-Client: inspect
+      - type: any
+        block: true
+""",
+        )
+        secret_obj = MagicMock(name="secret:api-token")
+        https_route = MagicMock(name="https-route")
+        any_blocked = MagicMock(name="any-blocked")
+        policy_obj = MagicMock(name="policy")
+
+        with (
+            patch(
+                "inspect_sandboxes.modal._compose.modal.Image.from_registry",
+                return_value="img",
+            ),
+            patch(
+                "inspect_sandboxes.modal._compose.modal.Secret.from_name",
+                return_value=secret_obj,
+            ) as mock_secret,
+            patch("inspect_sandboxes.modal._compose.modal.OutboundRoute") as mock_route,
+            patch(
+                "inspect_sandboxes.modal._compose.modal.OutboundPolicy",
+                return_value=policy_obj,
+            ) as mock_policy,
+        ):
+            mock_route.https.return_value = https_route
+            mock_route.any.return_value.block.return_value = any_blocked
+            result = convert_compose_to_modal_params(config, None)
+
+        mock_secret.assert_called_once_with("api-token")
+        mock_route.https.assert_called_once_with(
+            domains=["api.example.com"],
+            header_replacements=[
+                {
+                    "headers": {"Authorization": "Bearer $API_TOKEN"},
+                    "secret": secret_obj,
+                },
+                {"headers": {"X-Client": "inspect"}},
+            ],
+        )
+        mock_policy.assert_called_once_with(
+            allow_tls_decryption=True,
+            routes=[https_route, any_blocked],
+        )
+        assert result.kwargs["outbound_policy"] is policy_obj
+
+    def test_https_route_without_header_replacements(self) -> None:
+        """HTTPS routes do not require header_replacements."""
+        https_route = MagicMock(name="https-route")
+        any_blocked = MagicMock(name="any-blocked")
+        policy_obj = MagicMock(name="policy")
+        params: dict[str, Any] = {}
+
+        with (
+            patch("inspect_sandboxes.modal._compose.modal.OutboundRoute") as mock_route,
+            patch(
+                "inspect_sandboxes.modal._compose.modal.OutboundPolicy",
+                return_value=policy_obj,
+            ) as mock_policy,
+        ):
+            mock_route.https.return_value = https_route
+            mock_route.any.return_value.block.return_value = any_blocked
+            _apply_modal_extensions(
+                params,
+                {
+                    "x-modal": {
+                        "outbound_policy": {
+                            "allow_tls_decryption": True,
+                            "routes": [
+                                {"type": "https", "domains": ["api.example.com"]},
+                                {"type": "any", "block": True},
+                            ],
+                        }
+                    }
+                },
+            )
+
+        mock_route.https.assert_called_once_with(domains=["api.example.com"])
+        mock_policy.assert_called_once_with(
+            allow_tls_decryption=True,
+            routes=[https_route, any_blocked],
+        )
+        assert params["outbound_policy"] is policy_obj
+
+    def test_conflict_with_cidr_allowlist_raises(self) -> None:
+        """Setting both cidr_allowlist and outbound_policy fails loudly."""
+        with pytest.raises(ValueError, match="x-modal.cidr_allowlist"):
+            _apply_modal_extensions(
+                {},
+                {
+                    "x-modal": {
+                        "cidr_allowlist": ["10.0.0.0/8"],
+                        "outbound_policy": {"routes": [{"type": "any", "block": True}]},
+                    }
+                },
+            )
+
+    def test_conflict_with_block_network_raises(self) -> None:
+        """Setting outbound_policy with network_mode='none' or block_network fails loudly."""
+        config = ComposeConfig(
+            services={
+                "default": ComposeService(image="python:3.12", network_mode="none")
+            },
+            **{
+                "x-modal": {
+                    "outbound_policy": {"routes": [{"type": "any", "block": True}]}
+                }
+            },
+        )
+        with patch("inspect_sandboxes.modal._compose.modal.Image.from_registry"):
+            with pytest.raises(ValueError, match="x-modal.outbound_policy"):
+                convert_compose_to_modal_params(config, None)
+
+    @pytest.mark.parametrize(
+        ("policy", "exc_type", "match"),
+        [
+            ("allow-all", TypeError, "x-modal.outbound_policy"),
+            ({}, ValueError, "x-modal.outbound_policy"),
+            ({"routes": [{"type": "any"}], "extra": 1}, ValueError, "unexpected"),
+            (
+                {"allow_tls_decryption": "yes", "routes": [{"type": "any"}]},
+                TypeError,
+                "allow_tls_decryption",
+            ),
+            ({"routes": "any"}, TypeError, "routes"),
+            ({"routes": []}, ValueError, "at least one route"),
+            ({"routes": ["any"]}, TypeError, r"routes\[0\]"),
+            ({"routes": [{}]}, ValueError, "missing required key 'type'"),
+            ({"routes": [{"type": 1}]}, TypeError, "type"),
+            ({"routes": [{"type": "dns"}]}, ValueError, "type"),
+            (
+                {"routes": [{"type": "tls", "domains": ["example.com"]}]},
+                ValueError,
+                "last route must have type 'any'",
+            ),
+            (
+                {
+                    "routes": [
+                        {"type": "any", "block": True},
+                        {"type": "tls", "domains": ["example.com"]},
+                    ]
+                },
+                ValueError,
+                "last route",
+            ),
+            (
+                {"routes": [{"type": "any"}, {"type": "any", "block": True}]},
+                ValueError,
+                "only one 'any' route",
+            ),
+            (
+                {
+                    "routes": [
+                        {"type": "https", "domains": ["api.example.com"]},
+                        {"type": "any", "block": True},
+                    ]
+                },
+                ValueError,
+                "allow_tls_decryption",
+            ),
+            ({"routes": [{"type": "tls"}]}, ValueError, "domains"),
+            ({"routes": [{"type": "https"}]}, ValueError, "domains"),
+            (
+                {"routes": [{"type": "tls", "domains": "example.com"}]},
+                TypeError,
+                r"domains.*got str",
+            ),
+            (
+                {"routes": [{"type": "tls", "domains": [123]}]},
+                TypeError,
+                r"domains\[0\].*got int",
+            ),
+            ({"routes": [{"type": "tls", "domains": []}]}, ValueError, "domains"),
+            (
+                {
+                    "routes": [
+                        {"type": "tls", "domains": ["example.com"], "block": True}
+                    ]
+                },
+                ValueError,
+                "unexpected",
+            ),
+            ({"routes": [{"type": "ip"}]}, ValueError, "cidrs"),
+            ({"routes": [{"type": "ip", "cidrs": []}]}, ValueError, "cidrs"),
+            (
+                {"routes": [{"type": "any", "block": "yes"}]},
+                TypeError,
+                "block",
+            ),
+            (
+                {
+                    "allow_tls_decryption": True,
+                    "routes": [
+                        {
+                            "type": "https",
+                            "domains": ["api.example.com"],
+                            "header_replacements": "bad",
+                        },
+                        {"type": "any", "block": True},
+                    ],
+                },
+                TypeError,
+                "header_replacements",
+            ),
+            (
+                {
+                    "allow_tls_decryption": True,
+                    "routes": [
+                        {
+                            "type": "https",
+                            "domains": ["api.example.com"],
+                            "header_replacements": ["not-a-dict"],
+                        },
+                        {"type": "any", "block": True},
+                    ],
+                },
+                TypeError,
+                r"header_replacements\[0\]",
+            ),
+            (
+                {
+                    "allow_tls_decryption": True,
+                    "routes": [
+                        {
+                            "type": "https",
+                            "domains": ["api.example.com"],
+                            "header_replacements": [{"secret": "tok"}],
+                        },
+                        {"type": "any", "block": True},
+                    ],
+                },
+                ValueError,
+                "headers",
+            ),
+            (
+                {
+                    "allow_tls_decryption": True,
+                    "routes": [
+                        {
+                            "type": "https",
+                            "domains": ["api.example.com"],
+                            "header_replacements": [{"headers": {}}],
+                        },
+                        {"type": "any", "block": True},
+                    ],
+                },
+                ValueError,
+                "headers",
+            ),
+            (
+                {
+                    "allow_tls_decryption": True,
+                    "routes": [
+                        {
+                            "type": "https",
+                            "domains": ["api.example.com"],
+                            "header_replacements": [{"headers": "X-A: 1"}],
+                        },
+                        {"type": "any", "block": True},
+                    ],
+                },
+                TypeError,
+                r"headers.*got str",
+            ),
+            (
+                {
+                    "allow_tls_decryption": True,
+                    "routes": [
+                        {
+                            "type": "https",
+                            "domains": ["api.example.com"],
+                            "header_replacements": [{"headers": {1: "v"}}],
+                        },
+                        {"type": "any", "block": True},
+                    ],
+                },
+                TypeError,
+                r"headers keys.*got int",
+            ),
+            (
+                {
+                    "allow_tls_decryption": True,
+                    "routes": [
+                        {
+                            "type": "https",
+                            "domains": ["api.example.com"],
+                            "header_replacements": [{"headers": {"X-A": 123}}],
+                        },
+                        {"type": "any", "block": True},
+                    ],
+                },
+                TypeError,
+                r"headers\['X-A'\].*got int",
+            ),
+            (
+                {
+                    "allow_tls_decryption": True,
+                    "routes": [
+                        {
+                            "type": "https",
+                            "domains": ["api.example.com"],
+                            "header_replacements": [
+                                {"headers": {"X-A": "1"}, "secret": ["tok"]}
+                            ],
+                        },
+                        {"type": "any", "block": True},
+                    ],
+                },
+                TypeError,
+                "secret",
+            ),
+            (
+                {
+                    "allow_tls_decryption": True,
+                    "routes": [
+                        {
+                            "type": "https",
+                            "domains": ["api.example.com"],
+                            "header_replacements": [
+                                {"headers": {"X-A": "1"}, "extra": True}
+                            ],
+                        },
+                        {"type": "any", "block": True},
+                    ],
+                },
+                ValueError,
+                "unexpected",
+            ),
+        ],
+    )
+    def test_validation_errors(
+        self,
+        policy: Any,
+        exc_type: type[Exception],
+        match: str,
+    ) -> None:
+        """Malformed x-modal.outbound_policy entries fail with descriptive errors."""
+        with pytest.raises(exc_type, match=match):
+            _apply_modal_extensions({}, {"x-modal": {"outbound_policy": policy}})
