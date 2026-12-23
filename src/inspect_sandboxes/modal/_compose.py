@@ -6,6 +6,7 @@ from typing import Any, NamedTuple
 
 import modal
 from inspect_ai.util import ComposeConfig, ComposeService, warn_once
+from modal.types import OutboundHeaderReplacement
 
 from inspect_sandboxes._util.compose import (
     parse_environment,
@@ -20,6 +21,14 @@ logger = getLogger(__name__)
 # translated from service.ports (these extensions are explicit overrides).
 _MODAL_PORT_KEYS = ("encrypted_ports", "h2_ports", "unencrypted_ports")
 _MODAL_RUNTIMES = frozenset({"gvisor", "vm"})
+_OUTBOUND_POLICY_KEYS = frozenset({"allow_tls_decryption", "routes"})
+_OUTBOUND_ROUTE_KEYS: dict[str, frozenset[str]] = {
+    "tls": frozenset({"type", "domains"}),
+    "https": frozenset({"type", "domains", "header_replacements"}),
+    "ip": frozenset({"type", "cidrs"}),
+    "any": frozenset({"type", "block"}),
+}
+_HEADER_REPLACEMENT_KEYS = frozenset({"headers", "secret"})
 
 
 class ModalVolumeSpec(NamedTuple):
@@ -229,7 +238,14 @@ def _apply_modal_extensions(
         - gpu (str): GPU type ("A10G", "A100", "T4", "ANY", "A10G:2", etc.)
                      Overrides GPU config from compose deploy.resources.
         - block_network (bool): Block all network access
-        - cidr_allowlist (list[str]): Allowed CIDR blocks for network access
+        - cidr_allowlist (list[str]): Deprecated by Modal; allowed CIDR blocks
+          for outbound network access. Use `outbound_policy` instead.
+        - outbound_policy (dict[str, Any]): Route-based outbound network policy
+          translated to `modal.OutboundPolicy`. Requires `routes` (list of
+          `tls`, `https`, `ip`, or `any` route mappings) and accepts optional
+          `allow_tls_decryption` (bool).
+        - inbound_cidr_allowlist (list[str]): Allowed CIDR blocks for inbound
+          connections to sandbox tunnels.
         - timeout (int): Sandbox timeout in seconds
         - cloud (str): Cloud provider ("aws", "gcp", "oci", "auto")
         - region (str | list[str]): Cloud region(s) to use
@@ -251,8 +267,8 @@ def _apply_modal_extensions(
           used for the image PULL (see convert_compose_to_modal_params). Not applied here.
 
     Unsupported Modal parameters:
-        - network_file_systems: Requires modal.NetworkFileSystem objects
         - proxy: Requires modal.Proxy object
+        - readiness_probe: Requires modal.Sandbox probe object
 
     Args:
         params: Parameters dict to modify.
@@ -271,6 +287,15 @@ def _apply_modal_extensions(
     if any(modal_extensions.get(key) is not None for key in _MODAL_PORT_KEYS):
         params.pop("unencrypted_ports", None)
 
+    if (
+        modal_extensions.get("cidr_allowlist") is not None
+        and modal_extensions.get("outbound_policy") is not None
+    ):
+        raise ValueError(
+            "x-modal.cidr_allowlist and x-modal.outbound_policy cannot both be "
+            "set; use x-modal.outbound_policy with an 'ip' route instead."
+        )
+
     extension_keys = [
         "block_network",
         "cidr_allowlist",
@@ -281,6 +306,8 @@ def _apply_modal_extensions(
         "gpu",
         "h2_ports",
         "idle_timeout",
+        "inbound_cidr_allowlist",
+        "outbound_policy",
         "pty",
         "region",
         "runtime",
@@ -293,7 +320,21 @@ def _apply_modal_extensions(
 
     for key in extension_keys:
         if modal_extensions.get(key) is not None:
-            if key == "secrets":
+            if key == "cidr_allowlist":
+                warn_once(
+                    logger,
+                    "x-modal.cidr_allowlist is deprecated by Modal; use "
+                    "x-modal.outbound_policy with an 'ip' route and a trailing "
+                    "'any' (block: true) route instead.",
+                )
+                params[key] = modal_extensions[key]
+            elif key == "inbound_cidr_allowlist":
+                params[key] = _parse_string_list(
+                    modal_extensions[key], "x-modal.inbound_cidr_allowlist"
+                )
+            elif key == "outbound_policy":
+                params[key] = _parse_outbound_policy(modal_extensions[key])
+            elif key == "secrets":
                 secrets = modal_extensions[key]
                 if not isinstance(secrets, list):
                     secrets = [secrets]
@@ -358,6 +399,177 @@ def _parse_modal_volume_spec(entry: Any) -> ModalVolumeSpec:
             f"x-modal.volumes entry is missing required key(s) {sorted(missing_keys)}"
         )
     return ModalVolumeSpec(**entry)
+
+
+def _parse_string_list(
+    value: Any, field_name: str, *, non_empty: bool = False
+) -> list[str]:
+    """Validate that ``value`` is a list of strings (never a bare string)."""
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise TypeError(
+            f"{field_name} must be a list of strings, got {type(value).__name__}"
+        )
+    if non_empty and not value:
+        raise ValueError(f"{field_name} must contain at least one entry")
+    return list(value)
+
+
+def _parse_header_replacements(
+    raw: Any, field_name: str
+) -> list[OutboundHeaderReplacement]:
+    """Validate and translate ``header_replacements`` for an HTTPS outbound route."""
+    if not isinstance(raw, list):
+        raise TypeError(
+            f"{field_name} must be a list of mappings, got {type(raw).__name__}"
+        )
+
+    replacements: list[OutboundHeaderReplacement] = []
+    for index, entry in enumerate(raw):
+        prefix = f"{field_name}[{index}]"
+        if not isinstance(entry, dict):
+            raise TypeError(f"{prefix} must be a mapping, got {type(entry).__name__}")
+        unknown_keys = set(entry) - _HEADER_REPLACEMENT_KEYS
+        if unknown_keys:
+            raise ValueError(
+                f"{prefix} has unexpected key(s) {sorted(unknown_keys)}; "
+                f"expected only {sorted(_HEADER_REPLACEMENT_KEYS)}"
+            )
+        if entry.get("headers") is None:
+            raise ValueError(f"{prefix} is missing required key 'headers'")
+
+        headers = entry["headers"]
+        if not isinstance(headers, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in headers.items()
+        ):
+            raise TypeError(
+                f"{prefix}.headers must be a mapping of string header names to "
+                f"string values, got {type(headers).__name__}"
+            )
+        if not headers:
+            raise ValueError(f"{prefix}.headers must contain at least one header")
+
+        replacement: OutboundHeaderReplacement = {"headers": dict(headers)}
+        secret_name = entry.get("secret")
+        if secret_name is not None:
+            if not isinstance(secret_name, str):
+                raise TypeError(
+                    f"{prefix}.secret must be a Modal secret name (str), got "
+                    f"{type(secret_name).__name__}"
+                )
+            replacement["secret"] = modal.Secret.from_name(secret_name)
+        replacements.append(replacement)
+
+    return replacements
+
+
+def _parse_outbound_route(entry: Any, index: int) -> modal.OutboundRoute:
+    """Validate and translate a single route entry in ``x-modal.outbound_policy``."""
+    prefix = f"x-modal.outbound_policy.routes[{index}]"
+    if not isinstance(entry, dict):
+        raise TypeError(f"{prefix} must be a mapping, got {type(entry).__name__}")
+    if entry.get("type") is None:
+        raise ValueError(f"{prefix} is missing required key 'type'")
+
+    route_type = entry["type"]
+    if not isinstance(route_type, str):
+        raise TypeError(
+            f"{prefix}.type must be a string, got {type(route_type).__name__}"
+        )
+    allowed_keys = _OUTBOUND_ROUTE_KEYS.get(route_type)
+    if allowed_keys is None:
+        raise ValueError(
+            f"{prefix}.type must be one of {sorted(_OUTBOUND_ROUTE_KEYS)}, "
+            f"got {route_type!r}"
+        )
+
+    unknown_keys = set(entry) - allowed_keys
+    if unknown_keys:
+        raise ValueError(
+            f"{prefix} has unexpected key(s) {sorted(unknown_keys)} for route "
+            f"type {route_type!r}; expected only {sorted(allowed_keys)}"
+        )
+
+    if route_type == "tls":
+        if entry.get("domains") is None:
+            raise ValueError(f"{prefix} is missing required key 'domains'")
+        domains = _parse_string_list(
+            entry["domains"], f"{prefix}.domains", non_empty=True
+        )
+        return modal.OutboundRoute.tls(domains=domains)
+
+    if route_type == "https":
+        if entry.get("domains") is None:
+            raise ValueError(f"{prefix} is missing required key 'domains'")
+        domains = _parse_string_list(
+            entry["domains"], f"{prefix}.domains", non_empty=True
+        )
+        raw_replacements = entry.get("header_replacements")
+        if raw_replacements is not None:
+            replacements = _parse_header_replacements(
+                raw_replacements, f"{prefix}.header_replacements"
+            )
+            return modal.OutboundRoute.https(
+                domains=domains, header_replacements=replacements
+            )
+        return modal.OutboundRoute.https(domains=domains)
+
+    if route_type == "ip":
+        if entry.get("cidrs") is None:
+            raise ValueError(f"{prefix} is missing required key 'cidrs'")
+        cidrs = _parse_string_list(entry["cidrs"], f"{prefix}.cidrs", non_empty=True)
+        return modal.OutboundRoute.ip(cidrs=cidrs)
+
+    raw_block = entry.get("block")
+    if raw_block is not None and not isinstance(raw_block, bool):
+        raise TypeError(
+            f"{prefix}.block must be a bool, got {type(raw_block).__name__}"
+        )
+    route = modal.OutboundRoute.any()
+    return route.block() if raw_block else route
+
+
+def _parse_outbound_policy(raw: Any) -> modal.OutboundPolicy:
+    """Validate and translate ``x-modal.outbound_policy`` into a ``modal.OutboundPolicy``."""
+    if not isinstance(raw, dict):
+        raise TypeError(
+            "x-modal.outbound_policy must be a mapping with a 'routes' key, "
+            f"got {type(raw).__name__}"
+        )
+    unknown_keys = set(raw) - _OUTBOUND_POLICY_KEYS
+    if unknown_keys:
+        raise ValueError(
+            f"x-modal.outbound_policy has unexpected key(s) {sorted(unknown_keys)}; "
+            f"expected only {sorted(_OUTBOUND_POLICY_KEYS)}"
+        )
+    if raw.get("routes") is None:
+        raise ValueError("x-modal.outbound_policy is missing required key 'routes'")
+
+    allow_tls_decryption = raw.get("allow_tls_decryption", False)
+    if allow_tls_decryption is None:
+        allow_tls_decryption = False
+    elif not isinstance(allow_tls_decryption, bool):
+        raise TypeError(
+            "x-modal.outbound_policy.allow_tls_decryption must be a bool, "
+            f"got {type(allow_tls_decryption).__name__}"
+        )
+
+    raw_routes = raw["routes"]
+    if not isinstance(raw_routes, list):
+        raise TypeError(
+            "x-modal.outbound_policy.routes must be a list of route mappings, "
+            f"got {type(raw_routes).__name__}"
+        )
+    if not raw_routes:
+        raise ValueError(
+            "x-modal.outbound_policy.routes must contain at least one route"
+        )
+
+    routes = [
+        _parse_outbound_route(entry, index) for index, entry in enumerate(raw_routes)
+    ]
+    return modal.OutboundPolicy(
+        allow_tls_decryption=allow_tls_decryption, routes=routes
+    )
 
 
 def _service_to_cpu(service: ComposeService) -> float | tuple[float, float] | None:

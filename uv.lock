@@ -1540,7 +1540,7 @@ requires-dist = [
     { name = "inspect-ai", marker = "extra == 'dev'", specifier = ">=0.3.261" },
     { name = "jupyter", marker = "extra == 'doc'" },
     { name = "markdown", marker = "extra == 'doc'" },
-    { name = "modal", specifier = ">=1.6.0" },
+    { name = "modal", specifier = ">=1.7.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.19.1" },
     { name = "panflute", marker = "extra == 'doc'" },
     { name = "pre-commit", marker = "extra == 'dev'" },
