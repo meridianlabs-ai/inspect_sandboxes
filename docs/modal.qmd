@@ -98,8 +98,8 @@ The top-level `x-modal` key on a compose file passes settings to [`modal.Sandbox
 | `region` | str or list[str] | `None` | Region or regions to run the sandbox on. |
 | `runtime` | str | `None` | Sandbox runtime: `"gvisor"` (default) or `"vm"` (full Linux kernel, required for workloads such as Docker or systemd). |
 | `block_network` | bool | `False` | Block all network access from the sandbox. |
-| `outbound_policy` | dict | `None` | Route-based outbound network policy (`allow_tls_decryption`, `routes` of `tls`, `https`, `ip`, and trailing `any` entries). Replaces `cidr_allowlist`. |
-| `inbound_cidr_allowlist` | list[str] | `None` | CIDR blocks allowed to connect inbound to sandbox tunnels. `None` allows all. |
+| `outbound_policy` | dict | `None` | Route-based outbound network policy (`allow_tls_decryption`, `routes` of `tls`, `https`, `ip`, and trailing `any` entries). A trailing `block: true` route also filters DNS for domains not matched by a `tls` or `https` route. Replaces `cidr_allowlist`. |
+| `inbound_cidr_allowlist` | list[str] | `None` | Non-empty list of CIDR blocks allowed to connect inbound to encrypted sandbox tunnels (`encrypted_ports` / `h2_ports`). Cannot be combined with `unencrypted_ports` or Compose `ports:`. `None` allows all. |
 | `cidr_allowlist` | list[str] | `None` | *(Deprecated by Modal)* CIDR blocks the sandbox is allowed to reach. Prefer `outbound_policy`. |
 | `secrets` | str or list[str] | `None` | Name(s) of Modal secrets to inject as environment variables. |
 | `image_registry_secret` | str | `None` | Name of a Modal secret holding registry credentials, used to authenticate the image pull for `image:`-based services (private registries). Distinct from `secrets`, which has no effect on the pull. Not supported with `build:`. |

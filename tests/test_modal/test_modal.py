@@ -4,6 +4,8 @@ import asyncio
 import importlib
 import shlex
 import subprocess
+import urllib.error
+import urllib.request
 import uuid
 import warnings
 from collections.abc import AsyncGenerator, Sequence
@@ -395,6 +397,19 @@ async def test_sample_init_forwards_compose_volume_version(
     volume.with_mount_options.assert_called_once_with(read_only=True)
     (_, sandbox_kwargs), _ = mock_create.call_args
     assert sandbox_kwargs["volumes"] == {"/vm": mounted_volume}
+
+
+@pytest.mark.asyncio
+async def test_create_sandbox_does_not_retry_invalid_error() -> None:
+    """Deterministic Modal configuration errors fail immediately without retry."""
+    create_mock = AsyncMock(side_effect=modal.exception.InvalidError("bad config"))
+
+    with patch("inspect_sandboxes.modal._modal.modal.Sandbox.create") as mock_create:
+        mock_create.aio = create_mock
+        with pytest.raises(modal.exception.InvalidError, match="bad config"):
+            await ModalSandboxEnvironment._create_sandbox([], {"runtime": "vm"})
+
+    assert create_mock.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -1711,8 +1726,9 @@ x-modal:
         )
         env = envs["default"]
 
-        # Modal's gVisor runtime reports Linux 4.4 / Google in /proc/version and
-        # rejects PR_SET_SECUREBITS; VM Sandboxes run a full Linux kernel.
+        # Modal's gVisor runtime reports "gvisor" in /proc/version (e.g.
+        # "Linux version 4.19.0-gvisor") and rejects PR_SET_SECUREBITS;
+        # VM Sandboxes run a full Linux kernel.
         proc_version = await env.read_file("/proc/version")
         assert "gvisor" not in proc_version.lower()
         check = await env.exec(
@@ -1741,14 +1757,15 @@ x-modal:
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_x_modal_outbound_policy_and_inbound_allowlist(tmp_path: Path) -> None:
-    """x-modal.outbound_policy enforces domain/IP rules without deprecation warnings."""
-    compose = tmp_path / "compose.yaml"
-    compose.write_text(
+    """x-modal.outbound_policy enforces TLS/IP rules and inbound_cidr_allowlist blocks external IPs."""
+    (tmp_path / "restricted").mkdir()
+    compose_restricted = tmp_path / "restricted" / "compose.yaml"
+    compose_restricted.write_text(
         """\
 services:
   default:
     image: python:3.12-slim
-    command: sleep infinity
+    command: python3 -m http.server 8080
 x-modal:
   encrypted_ports: [8080]
   inbound_cidr_allowlist:
@@ -1764,14 +1781,45 @@ x-modal:
 """,
         encoding="utf-8",
     )
+    (tmp_path / "control").mkdir()
+    compose_control = tmp_path / "control" / "compose.yaml"
+    compose_control.write_text(
+        """\
+services:
+  default:
+    image: python:3.12-slim
+    command: python3 -m http.server 8080
+x-modal:
+  encrypted_ports: [8080]
+""",
+        encoding="utf-8",
+    )
+
+    async def _probe_https(env: SandboxEnvironment) -> tuple[int | None, str | None]:
+        conn = await env.connection()
+        assert conn.ports is not None
+        port = next(p for p in conn.ports if p.container_port == 8080)
+        host = port.mappings[0]
+        url = f"https://{host.host_ip}:{host.host_port}/"
+
+        def _fetch() -> tuple[int | None, str | None]:
+            try:
+                with urllib.request.urlopen(url, timeout=10) as resp:
+                    return resp.status, None
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                return None, f"{type(exc).__name__}: {exc}"
+
+        return await asyncio.to_thread(_fetch)
+
     sandbox_cleanup_startup()
-    envs: dict[str, SandboxEnvironment] = {}
+    restricted_envs: dict[str, SandboxEnvironment] = {}
+    control_envs: dict[str, SandboxEnvironment] = {}
 
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            envs = await ModalSandboxEnvironment.sample_init(
-                "test_outbound_policy", str(compose), {}
+            restricted_envs = await ModalSandboxEnvironment.sample_init(
+                "test_outbound_policy", str(compose_restricted), {}
             )
 
         deprecations = [
@@ -1781,8 +1829,10 @@ x-modal:
         ]
         assert deprecations == []
 
-        env = envs["default"]
-        allowed = await env.exec(
+        env = restricted_envs["default"]
+
+        # Verify TLS route allows example.com and blocks iana.org.
+        allowed_tls = await env.exec(
             [
                 "python3",
                 "-c",
@@ -1790,10 +1840,10 @@ x-modal:
                 "print(urllib.request.urlopen('https://example.com', timeout=10).status)",
             ]
         )
-        assert allowed.success, allowed.stderr
-        assert allowed.stdout.strip() == "200"
+        assert allowed_tls.success, allowed_tls.stderr
+        assert allowed_tls.stdout.strip() == "200"
 
-        blocked = await env.exec(
+        blocked_tls = await env.exec(
             [
                 "python3",
                 "-c",
@@ -1801,15 +1851,69 @@ x-modal:
                 "urllib.request.urlopen('https://iana.org', timeout=5)",
             ]
         )
-        assert not blocked.success
+        assert not blocked_tls.success
 
-        conn = await env.connection()
-        assert conn.ports is not None
-        assert any(p.container_port == 8080 for p in conn.ports)
+        # Verify IP route allows 1.1.1.1:53 and blocks 8.8.8.8:53 (avoiding port
+        # 443, where Modal's proxy accepts TCP before checking SNI).
+        allowed_ip = await env.exec(
+            [
+                "python3",
+                "-c",
+                "import socket; s = socket.create_connection(('1.1.1.1', 53), timeout=5); "
+                "s.close(); print('connected')",
+            ]
+        )
+        assert allowed_ip.success, allowed_ip.stderr
+        assert allowed_ip.stdout.strip() == "connected"
+
+        blocked_ip = await env.exec(
+            [
+                "python3",
+                "-c",
+                "import socket; s = socket.create_connection(('8.8.8.8', 53), timeout=5); "
+                "s.close()",
+            ]
+        )
+        assert not blocked_ip.success
+
+        # Wait until the sandbox HTTP server is listening locally, then verify
+        # inbound_cidr_allowlist blocks requests from this host (outside 203.0.113.0/24).
+        wait_server = [
+            "python3",
+            "-c",
+            "import time, urllib.request\n"
+            "for _ in range(30):\n"
+            "    try:\n"
+            "        urllib.request.urlopen('http://127.0.0.1:8080/', timeout=1)\n"
+            "        break\n"
+            "    except Exception:\n"
+            "        time.sleep(0.2)\n"
+            "else:\n"
+            "    raise SystemExit('server not ready')\n",
+        ]
+        assert (await env.exec(wait_server)).success
+        restricted_status, restricted_err = await _probe_https(env)
+        assert restricted_status is None, (
+            f"expected inbound_cidr_allowlist to block external client, got HTTP {restricted_status}"
+        )
+        assert restricted_err is not None
+
+        # Control sandbox without inbound_cidr_allowlist must be reachable on port 8080.
+        control_envs = await ModalSandboxEnvironment.sample_init(
+            "test_inbound_control", str(compose_control), {}
+        )
+        control_env = control_envs["default"]
+        assert (await control_env.exec(wait_server)).success
+        control_status, control_err = await _probe_https(control_env)
+        assert control_status == 200, f"expected control HTTP 200, got {control_err}"
     finally:
-        if envs:
+        if restricted_envs:
             await ModalSandboxEnvironment.sample_cleanup(
-                "test_outbound_policy", str(compose), envs, False
+                "test_outbound_policy", str(compose_restricted), restricted_envs, False
+            )
+        if control_envs:
+            await ModalSandboxEnvironment.sample_cleanup(
+                "test_inbound_control", str(compose_control), control_envs, False
             )
         await ModalSandboxEnvironment.task_cleanup(
             "test_outbound_policy", None, cleanup=True

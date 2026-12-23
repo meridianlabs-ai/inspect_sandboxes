@@ -323,16 +323,30 @@ def _apply_modal_extensions(
     for key in extension_keys:
         if modal_extensions.get(key) is not None:
             if key == "cidr_allowlist":
-                warn_once(
-                    logger,
-                    "x-modal.cidr_allowlist is deprecated by Modal; use "
-                    "x-modal.outbound_policy with an 'ip' route and a trailing "
-                    "'any' (block: true) route instead.",
-                )
-                params[key] = modal_extensions[key]
+                cidrs = modal_extensions[key]
+                if cidrs == []:
+                    warn_once(
+                        logger,
+                        "x-modal.cidr_allowlist is deprecated by Modal; for an "
+                        "empty allowlist, use x-modal.outbound_policy with a "
+                        "single 'any' (block: true) route, or set "
+                        "x-modal.block_network: true.",
+                    )
+                else:
+                    warn_once(
+                        logger,
+                        "x-modal.cidr_allowlist is deprecated by Modal; use "
+                        "x-modal.outbound_policy with an 'ip' route and a "
+                        "trailing 'any' (block: true) route instead (note that "
+                        "a blocking outbound_policy also filters DNS for "
+                        "domains not matched by a 'tls' or 'https' route).",
+                    )
+                params[key] = cidrs
             elif key == "inbound_cidr_allowlist":
                 params[key] = _parse_string_list(
-                    modal_extensions[key], "x-modal.inbound_cidr_allowlist"
+                    modal_extensions[key],
+                    "x-modal.inbound_cidr_allowlist",
+                    non_empty=True,
                 )
             elif key == "outbound_policy":
                 params[key] = _parse_outbound_policy(modal_extensions[key])
@@ -368,6 +382,21 @@ def _apply_modal_extensions(
                 ]
             else:
                 params[key] = modal_extensions[key]
+
+    if params.get("inbound_cidr_allowlist") and params.get("unencrypted_ports"):
+        raise ValueError(
+            "x-modal.inbound_cidr_allowlist does not apply to unencrypted_ports "
+            "(including ports translated from Compose service 'ports'); declare "
+            "x-modal.encrypted_ports or x-modal.h2_ports instead."
+        )
+
+    if params.get("block_network") and params.get("outbound_policy") is not None:
+        raise ValueError(
+            "x-modal.outbound_policy cannot be used when network access is "
+            "blocked (block_network / network_mode: none); remove block_network "
+            "and end x-modal.outbound_policy.routes with a 'type: any' "
+            "(block: true) route instead."
+        )
 
     return volumes
 
@@ -418,10 +447,15 @@ def _parse_string_list(
     value: Any, field_name: str, *, non_empty: bool = False
 ) -> list[str]:
     """Validate that ``value`` is a list of strings (never a bare string)."""
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+    if not isinstance(value, list):
         raise TypeError(
             f"{field_name} must be a list of strings, got {type(value).__name__}"
         )
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise TypeError(
+                f"{field_name}[{index}] must be a string, got {type(item).__name__}"
+            )
     if non_empty and not value:
         raise ValueError(f"{field_name} must contain at least one entry")
     return list(value)
@@ -451,13 +485,22 @@ def _parse_header_replacements(
             raise ValueError(f"{prefix} is missing required key 'headers'")
 
         headers = entry["headers"]
-        if not isinstance(headers, dict) or not all(
-            isinstance(k, str) and isinstance(v, str) for k, v in headers.items()
-        ):
+        if not isinstance(headers, dict):
             raise TypeError(
                 f"{prefix}.headers must be a mapping of string header names to "
                 f"string values, got {type(headers).__name__}"
             )
+        for header_name, header_value in headers.items():
+            if not isinstance(header_name, str):
+                raise TypeError(
+                    f"{prefix}.headers keys must be strings, got "
+                    f"{type(header_name).__name__}"
+                )
+            if not isinstance(header_value, str):
+                raise TypeError(
+                    f"{prefix}.headers[{header_name!r}] must be a string, got "
+                    f"{type(header_value).__name__}"
+                )
         if not headers:
             raise ValueError(f"{prefix}.headers must contain at least one header")
 
@@ -580,6 +623,20 @@ def _parse_outbound_policy(raw: Any) -> modal.OutboundPolicy:
     routes = [
         _parse_outbound_route(entry, index) for index, entry in enumerate(raw_routes)
     ]
+    route_types = [entry["type"] for entry in raw_routes]
+    any_indices = [i for i, t in enumerate(route_types) if t == "any"]
+    if len(any_indices) > 1:
+        raise ValueError(
+            "x-modal.outbound_policy.routes can contain only one 'any' route"
+        )
+    if not any_indices or any_indices[0] != len(route_types) - 1:
+        raise ValueError(
+            "x-modal.outbound_policy.routes last route must have type 'any'"
+        )
+    if "https" in route_types and not allow_tls_decryption:
+        raise ValueError(
+            "x-modal.outbound_policy HTTPS routes require allow_tls_decryption: true"
+        )
     return modal.OutboundPolicy(
         allow_tls_decryption=allow_tls_decryption, routes=routes
     )

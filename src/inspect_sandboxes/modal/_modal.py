@@ -97,7 +97,8 @@ def running_sandboxes() -> list[str]:
 
 
 # Retry decorator for file I/O and sandbox lifecycle ops.
-# RemoteError indicates permanent server-side failures (e.g. image build errors).
+# RemoteError and InvalidError indicate permanent failures (e.g. image build or
+# configuration validation errors).
 def _is_permanent_error(exc: BaseException) -> bool:
     """Errors that must not be retried.
 
@@ -106,7 +107,7 @@ def _is_permanent_error(exc: BaseException) -> bool:
     transient exec failures in the bare base class, so only subclasses are
     treated as permanent.
     """
-    if isinstance(exc, modal.exception.RemoteError):
+    if isinstance(exc, (modal.exception.RemoteError, modal.exception.InvalidError)):
         return True
     return (
         isinstance(exc, modal.exception.SandboxFilesystemError)
