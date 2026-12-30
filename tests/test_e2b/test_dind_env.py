@@ -6,7 +6,13 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from inspect_ai.util import ComposeConfig, ComposeService, SandboxUserUnsupportedError
+from inspect_ai.util import (
+    ComposeConfig,
+    ComposeService,
+    OutputLimitExceededError,
+    SandboxEnvironmentLimits,
+    SandboxUserUnsupportedError,
+)
 from inspect_sandboxes.e2b._dind_env import E2BDinDServiceEnvironment
 from inspect_sandboxes.e2b._dind_project import E2BDinDProject
 
@@ -235,7 +241,7 @@ async def test_file_preflight_runs_as_the_file_user(user: str | None) -> None:
         patch(
             "inspect_sandboxes.e2b._dind_env.vm_exec",
             new_callable=AsyncMock,
-            return_value=(0, "", ""),
+            return_value=(0, "5\n", ""),  # the staged copy's size
         ),
     ):
         await env.write_file("/app/sub/test.txt", "hello", user=user)
@@ -295,12 +301,81 @@ async def test_read_file_two_hop(user: str | None) -> None:
         patch(
             "inspect_sandboxes.e2b._dind_env.vm_exec",
             new_callable=AsyncMock,
-            return_value=(0, "", ""),
+            return_value=(0, "5\n", ""),  # the staged copy's size
         ),
     ):
         result = await env.read_file("/app/test.txt", user=user)
 
     assert result == "file content"
+
+
+async def _read_with_staged_check(
+    check_output: str,
+) -> tuple[Any, AsyncMock, AsyncMock, AsyncMock]:
+    """Run read_file() with the VM's check of the staged copy answering *check_output*."""
+    sandbox = make_mock_sandbox()
+    sandbox.files.read = AsyncMock(return_value=bytearray(b"hello"))
+    env = make_env(make_mock_project(sandbox))
+    env._is_directory = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    env._get_file_size = AsyncMock(return_value=5)  # type: ignore[method-assign]
+
+    async def fake_vm_exec(
+        sandbox: Any, command: str, **kwargs: Any
+    ) -> tuple[int, str, str]:
+        return (0, "" if command.startswith("sudo rm ") else check_output, "")
+
+    with (
+        patch(
+            "inspect_sandboxes.e2b._dind_env.compose_exec",
+            new_callable=AsyncMock,
+            return_value=(0, "", ""),
+        ) as mock_compose,
+        patch(
+            "inspect_sandboxes.e2b._dind_env.vm_exec",
+            side_effect=fake_vm_exec,
+        ) as mock_vm,
+    ):
+        try:
+            result: Any = await env.read_file("/app/answer.txt")
+        except Exception as e:
+            result = e
+    return result, sandbox.files.read, mock_compose, mock_vm
+
+
+@pytest.mark.asyncio
+async def test_read_file_copies_what_a_link_points_to_in_the_service() -> None:
+    result, _, mock_compose, mock_vm = await _read_with_staged_check("5\n")
+
+    assert result == "hello"
+    cp = mock_compose.call_args.args[1]
+    assert cp[:2] == ["cp", "-L"]
+    # the staged copy is root's, so the check runs as root
+    assert mock_vm.call_args_list[0].args[1].startswith("sudo sh -c ")
+
+
+@pytest.mark.parametrize(
+    ("check_output", "error"),
+    [
+        ("link\n", PermissionError),
+        ("other\n", PermissionError),
+        ("dir\n", IsADirectoryError),
+        (
+            f"{SandboxEnvironmentLimits.MAX_READ_FILE_SIZE + 1}\n",
+            OutputLimitExceededError,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_read_file_never_opens_a_staged_copy_that_is_not_a_small_regular_file(
+    check_output: str, error: type[Exception]
+) -> None:
+    """The VM file API follows links, so a staged link must not reach it."""
+    result, mock_read, _, mock_vm = await _read_with_staged_check(check_output)
+
+    assert isinstance(result, error)
+    mock_read.assert_not_awaited()
+    # the staged copy may be a directory tree
+    assert mock_vm.call_args.args[1].startswith("sudo rm -rf ")
 
 
 @pytest.mark.asyncio

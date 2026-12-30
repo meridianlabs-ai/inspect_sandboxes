@@ -29,7 +29,11 @@ from inspect_sandboxes.daytona._daytona import (
 from inspect_sandboxes.daytona._dind_env import DaytonaDinDServiceEnvironment
 from inspect_sandboxes.daytona._single_env import DaytonaSingleServiceEnvironment
 
-from tests.self_check_support import check_root_file_ops_in_root_only_dir, dind_config
+from tests.self_check_support import (
+    check_read_file_follows_links_inside_the_service,
+    check_root_file_ops_in_root_only_dir,
+    dind_config,
+)
 
 
 def _assert_has_run_labels(labels: dict[str, str] | None) -> None:
@@ -923,3 +927,11 @@ async def test_root_file_ops_in_root_only_dir_dind(
     daytona_nonroot_dind_env: SandboxEnvironment,
 ) -> None:
     await check_root_file_ops_in_root_only_dir(daytona_nonroot_dind_env)
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_read_file_follows_links_inside_the_service_dind(
+    daytona_nonroot_dind_env: SandboxEnvironment,
+) -> None:
+    await check_read_file_follows_links_inside_the_service(daytona_nonroot_dind_env)
