@@ -58,7 +58,10 @@ _SERVICE_TIMEOUT = 120
 DEFAULT_DIND_CPU = 2
 DEFAULT_DIND_MEMORY_MB = 4096  # docker daemon + at least one service comfortably
 
-DOCKER_CE_VERSION = "5:29.5.2-1~ubuntu.24.04~noble"
+DOCKER_CE_VERSION = "5:29.10.2-1~ubuntu.24.04~noble"
+# `docker compose cp` unpacks what a service's container sends, so the Compose
+# plugin is pinned too, to a release with a confined archive extractor.
+DOCKER_COMPOSE_PLUGIN_VERSION = "5.8.1-1~ubuntu.24.04~noble"
 
 
 @dataclass
@@ -256,8 +259,8 @@ def build_dind_template_spec() -> TemplateClass:
     """Build the AsyncTemplate definition for a Docker-capable Devbox.
 
     Installs a pinned ``docker-ce`` from Docker's official apt repo so cold
-    rebuilds produce byte-identical templates. Bump ``DOCKER_CE_VERSION`` to
-    pick up a new Docker release — the apt-install ``RUN`` text changes, so
+    rebuilds produce byte-identical templates. Bump ``DOCKER_CE_VERSION`` and
+    ``DOCKER_COMPOSE_PLUGIN_VERSION`` to pick up a new Docker release — the apt-install ``RUN`` text changes, so
     E2B's per-instruction layer cache rebuilds that layer on next use.
     """
     # E2B's run_cmd runs as an unprivileged user; sudo each step.
@@ -276,7 +279,8 @@ def build_dind_template_spec() -> TemplateClass:
             "sudo apt-get install -y --no-install-recommends "
             f"docker-ce={DOCKER_CE_VERSION} "
             f"docker-ce-cli={DOCKER_CE_VERSION} "
-            "containerd.io docker-buildx-plugin docker-compose-plugin",
+            f"docker-compose-plugin={DOCKER_COMPOSE_PLUGIN_VERSION} "
+            "containerd.io docker-buildx-plugin",
             "sudo rm -rf /var/lib/apt/lists/*",
         ]
     )
