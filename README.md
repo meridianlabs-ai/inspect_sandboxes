@@ -21,17 +21,18 @@
 | src/inspect\_sandboxes/daytona/\_sandbox\_utils.py |      127 |      127 |       32 |        0 |     0% |     3-290 |
 | src/inspect\_sandboxes/daytona/\_single\_env.py    |      154 |      154 |       26 |        0 |     0% |     3-339 |
 | src/inspect\_sandboxes/e2b/\_\_init\_\_.py         |        0 |        0 |        0 |        0 |   100% |           |
+| src/inspect\_sandboxes/e2b/\_command.py            |       12 |       12 |        0 |        0 |     0% |     16-48 |
 | src/inspect\_sandboxes/e2b/\_compose.py            |      105 |      105 |       54 |        0 |     0% |     1-239 |
-| src/inspect\_sandboxes/e2b/\_dind\_env.py          |      176 |      176 |       46 |        0 |     0% |     3-409 |
-| src/inspect\_sandboxes/e2b/\_dind\_project.py      |      160 |      160 |       38 |        0 |     0% |    18-434 |
+| src/inspect\_sandboxes/e2b/\_dind\_env.py          |      175 |      175 |       46 |        0 |     0% |     3-423 |
+| src/inspect\_sandboxes/e2b/\_dind\_project.py      |      171 |      171 |       42 |        0 |     0% |    18-462 |
 | src/inspect\_sandboxes/e2b/\_e2b.py                |      240 |      240 |       90 |        0 |     0% |     3-442 |
 | src/inspect\_sandboxes/e2b/\_retry.py              |       32 |       32 |        8 |        0 |     0% |    15-103 |
-| src/inspect\_sandboxes/e2b/\_single\_env.py        |      156 |      156 |       30 |        0 |     0% |     3-344 |
+| src/inspect\_sandboxes/e2b/\_single\_env.py        |      159 |      159 |       30 |        0 |     0% |     3-374 |
 | src/inspect\_sandboxes/e2b/\_template.py           |       37 |       37 |        2 |        0 |     0% |    24-121 |
 | src/inspect\_sandboxes/modal/\_\_init\_\_.py       |        0 |        0 |        0 |        0 |   100% |           |
 | src/inspect\_sandboxes/modal/\_compose.py          |      182 |      182 |      114 |        0 |     0% |     1-471 |
 | src/inspect\_sandboxes/modal/\_modal.py            |      346 |      346 |       96 |        0 |     0% |     1-847 |
-| **TOTAL**                                          | **2699** | **2699** |  **840** |    **0** | **0%** |           |
+| **TOTAL**                                          | **2724** | **2724** |  **844** |    **0** | **0%** |           |
 
 
 ## Setup coverage badge
