@@ -15,6 +15,18 @@ import shlex
 from inspect_ai.util import OutputLimitExceededError, SandboxEnvironmentLimits
 
 
+def cp_source_missing(output: str) -> bool:
+    """Whether a failed `docker compose cp` reported that its source is missing.
+
+    The daemon says "Could not find the file" for a path that does not exist,
+    including the target of a dangling link.
+    """
+    message = output.lower()
+    return any(
+        phrase in message for phrase in ("no such", "not found", "could not find")
+    )
+
+
 def staged_file_check_command(path: str) -> str:
     """A shell command for the VM that prints a staged copy's size in bytes.
 

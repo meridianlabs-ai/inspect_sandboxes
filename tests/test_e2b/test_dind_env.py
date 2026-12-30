@@ -229,7 +229,7 @@ async def test_file_preflight_runs_as_the_file_user(user: str | None) -> None:
             return (1, "", "")  # not a directory
         if args[0] == "mkdir":
             return (0, "", "")
-        if "stat -c" in script:
+        if "stat -L -c" in script:
             return (0, "5\n", "")
         raise AssertionError(f"unexpected preflight command: {subcommand}")
 

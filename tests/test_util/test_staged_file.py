@@ -7,6 +7,7 @@ import pytest
 from inspect_ai.util import OutputLimitExceededError, SandboxEnvironmentLimits
 from inspect_sandboxes._util.staged_file import (
     check_staged_file,
+    cp_source_missing,
     staged_file_check_command,
 )
 
@@ -57,3 +58,18 @@ def test_size_limit_applies_to_the_staged_file() -> None:
 def test_unexpected_output_is_an_error() -> None:
     with pytest.raises(RuntimeError, match="staged copy"):
         check_staged_file("sh: wc: not found", "/app/f")
+
+
+@pytest.mark.parametrize(
+    ("output", "missing"),
+    [
+        (
+            "Error response from daemon: Could not find the file /nope in container ab12",
+            True,
+        ),
+        ("lstat /app/x: no such file or directory", True),
+        ("Error response from daemon: permission denied", False),
+    ],
+)
+def test_cp_source_missing(output: str, missing: bool) -> None:
+    assert cp_source_missing(output) is missing

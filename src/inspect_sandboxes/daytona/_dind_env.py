@@ -29,6 +29,7 @@ from inspect_sandboxes._util.compose import find_default_service
 from inspect_sandboxes._util.file_user import check_file_user
 from inspect_sandboxes._util.staged_file import (
     check_staged_file,
+    cp_source_missing,
     staged_file_check_command,
 )
 
@@ -412,8 +413,7 @@ class DaytonaDinDServiceEnvironment(SandboxEnvironment):
                 timeout=120,
             )
             if exit_code != 0:
-                msg = output.lower()
-                if "no such" in msg or "not found" in msg:
+                if cp_source_missing(output):
                     raise FileNotFoundError(
                         errno.ENOENT, "No such file or directory", file
                     )
