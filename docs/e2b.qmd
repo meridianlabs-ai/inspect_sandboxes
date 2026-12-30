@@ -112,7 +112,7 @@ helper_env = sandbox("helper")
 
 **Default service selection** (priority): `x-default: true` > service named `"default"` or `"main"` > first service in the file.
 
-**DinD image**: The DinD sandbox uses Ubuntu 24.04 with Docker engine + compose plugin installed via the official `get.docker.com` script.
+**DinD image**: The DinD sandbox uses Ubuntu 24.04 with Docker Engine 29.10.2 and the Compose plugin 5.8.1, installed at pinned versions from Docker's apt repository.
 
 **DinD templates**: The provider auto-creates an E2B template for the DinD base image and shares it across runs.
 
