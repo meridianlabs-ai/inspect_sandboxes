@@ -39,7 +39,7 @@ from ._sandbox_utils import create_sandbox, delete_sandbox, sdk_upload
 
 logger = getLogger(__name__)
 
-DIND_IMAGE = "docker:28.3.3-dind"
+DIND_IMAGE = "docker:29.10.2-dind"
 COMPOSE_DIR = "/inspect/compose"
 BUILD_CONTEXT_DIR = "/inspect/contexts"
 BUILD_TIMEOUT = 600

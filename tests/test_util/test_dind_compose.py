@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -155,3 +156,27 @@ def test_resolve_build_contexts_leaves_remote_contexts_unchanged(
     assert isinstance(as_object, ComposeBuild)
     assert as_object.context == remote
     assert resolved.services["local"].build == str(tmp_path / "app")
+
+
+def _version(text: str) -> tuple[int, ...]:
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
+    assert match is not None, text
+    return tuple(int(part) for part in match.groups())
+
+
+def test_dind_docker_versions_have_the_confined_archive_extractor() -> None:
+    """`docker compose cp` out of a service unpacks what the container sends.
+
+    Docker CLI 29.7.0 and Compose 5.4.0 are the first releases checked to carry
+    an archive extractor that keeps writes inside the destination, so the pins
+    must not go below them.
+    """
+    from inspect_sandboxes.daytona._dind_project import DIND_IMAGE
+    from inspect_sandboxes.e2b._dind_project import (
+        DOCKER_CE_VERSION,
+        DOCKER_COMPOSE_PLUGIN_VERSION,
+    )
+
+    assert _version(DIND_IMAGE) >= (29, 7, 0)
+    assert _version(DOCKER_CE_VERSION.split(":", 1)[1]) >= (29, 7, 0)
+    assert _version(DOCKER_COMPOSE_PLUGIN_VERSION) >= (5, 4, 0)
