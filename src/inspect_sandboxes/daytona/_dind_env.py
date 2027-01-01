@@ -27,6 +27,11 @@ from typing_extensions import override
 
 from inspect_sandboxes._util.compose import find_default_service
 from inspect_sandboxes._util.file_user import check_file_user
+from inspect_sandboxes._util.staged_file import (
+    check_staged_file,
+    cp_source_missing,
+    staged_file_check_command,
+)
 
 from ._compose import (
     aggregate_resources,
@@ -385,7 +390,13 @@ class DaytonaDinDServiceEnvironment(SandboxEnvironment):
     async def read_file(
         self, file: str, text: bool = True, *, user: str | None = None
     ) -> str | bytes:
-        """Two-hop read: docker compose cp from container -> SDK download from sandbox."""
+        """Two-hop read: docker compose cp from container -> SDK download from sandbox.
+
+        The download opens the staged copy on the VM and follows links there, so
+        `cp -L` stages what a link points to inside the container, and the copy
+        is only downloaded once the VM has confirmed it is a regular file within
+        the size limit.
+        """
         check_file_user(self, "read", user, as_root=True)
         file = self._container_file(file)
         await verify_file_size(
@@ -398,22 +409,27 @@ class DaytonaDinDServiceEnvironment(SandboxEnvironment):
         try:
             exit_code, output = await compose_exec(
                 self.project,
-                ["cp", f"{self.service}:{file}", temp],
+                ["cp", "-L", f"{self.service}:{file}", temp],
                 timeout=120,
             )
             if exit_code != 0:
-                msg = output.lower()
-                if "no such" in msg or "not found" in msg:
+                if cp_source_missing(output):
                     raise FileNotFoundError(
                         errno.ENOENT, "No such file or directory", file
                     )
                 raise RuntimeError(
                     f"docker compose cp from {self.service}:{file} failed: {output}"
                 )
+            _, staged = await vm_exec(
+                self.project.sandbox, staged_file_check_command(temp), timeout=10
+            )
+            check_staged_file(staged, file)
             contents_bytes = await sdk_download(self.project.sandbox, temp)
         finally:
+            # -r: a path that became a directory after the preflight is staged
+            # as a tree
             await vm_exec(
-                self.project.sandbox, f"rm -f {shlex.quote(temp)}", timeout=10
+                self.project.sandbox, f"rm -rf {shlex.quote(temp)}", timeout=10
             )
 
         return decode_file_content(contents_bytes, file, text)

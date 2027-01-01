@@ -16,7 +16,11 @@ from inspect_sandboxes.e2b._e2b import (
 )
 from inspect_sandboxes.e2b._single_env import E2BSingleServiceEnvironment
 
-from tests.self_check_support import check_root_file_ops_in_root_only_dir, dind_config
+from tests.self_check_support import (
+    check_read_file_follows_links_inside_the_service,
+    check_root_file_ops_in_root_only_dir,
+    dind_config,
+)
 
 
 def make_mock_sandbox(sandbox_id: str = "sb-test-123") -> MagicMock:
@@ -484,3 +488,11 @@ async def test_root_file_ops_in_root_only_dir_dind(
     e2b_nonroot_dind_env: SandboxEnvironment,
 ) -> None:
     await check_root_file_ops_in_root_only_dir(e2b_nonroot_dind_env)
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_read_file_follows_links_inside_the_service_dind(
+    e2b_nonroot_dind_env: SandboxEnvironment,
+) -> None:
+    await check_read_file_follows_links_inside_the_service(e2b_nonroot_dind_env)

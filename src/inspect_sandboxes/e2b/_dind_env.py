@@ -26,6 +26,11 @@ from typing_extensions import override
 
 from inspect_sandboxes._util.compose import find_default_service
 from inspect_sandboxes._util.file_user import check_file_user
+from inspect_sandboxes._util.staged_file import (
+    check_staged_file,
+    cp_source_missing,
+    staged_file_check_command,
+)
 
 from ._dind_project import (
     DEFAULT_DIND_CPU,
@@ -270,7 +275,13 @@ class E2BDinDServiceEnvironment(SandboxEnvironment):
     async def read_file(
         self, file: str, text: bool = True, *, user: str | None = None
     ) -> str | bytes:
-        """Two-hop read: docker compose cp from container -> SDK download from sandbox."""
+        """Two-hop read: docker compose cp from container -> SDK download from sandbox.
+
+        The download opens the staged copy on the VM and follows links there, so
+        `cp -L` stages what a link points to inside the container, and the copy
+        is only downloaded once the VM has confirmed it is a regular file within
+        the size limit.
+        """
         check_file_user(self, "read", user, as_root=True)
         file = self._container_file(file)
         await self._verify_read_size(file, user)
@@ -279,12 +290,11 @@ class E2BDinDServiceEnvironment(SandboxEnvironment):
         try:
             exit_code, _, stderr = await compose_exec(
                 self.project,
-                ["cp", f"{self.service}:{file}", temp],
+                ["cp", "-L", f"{self.service}:{file}", temp],
                 timeout=120,
             )
             if exit_code != 0:
-                msg = stderr.lower()
-                if "no such" in msg or "not found" in msg:
+                if cp_source_missing(stderr):
                     raise FileNotFoundError(
                         errno.ENOENT, "No such file or directory", file
                     )
@@ -294,6 +304,12 @@ class E2BDinDServiceEnvironment(SandboxEnvironment):
             # `compose cp` stages the file as root with its mode kept, so the
             # VM's default user may not be able to read it. The preflight has
             # already checked access as the caller's user.
+            _, staged, staged_err = await vm_exec(
+                self.project.sandbox,
+                f"sudo sh -c {shlex.quote(staged_file_check_command(temp))}",
+                timeout=10,
+            )
+            check_staged_file(staged or staged_err, file)
             data = await self.project.sandbox.files.read(
                 temp,
                 format="bytes",
@@ -304,10 +320,12 @@ class E2BDinDServiceEnvironment(SandboxEnvironment):
         finally:
             # docker cp writes the temp as root, so the non-root user can't rm
             # it directly (sticky-bit /tmp). Sudo to avoid leaking into /tmp.
+            # -r: a path that became a directory after the preflight is staged
+            # as a tree.
             try:
                 await vm_exec(
                     self.project.sandbox,
-                    f"sudo rm -f {shlex.quote(temp)}",
+                    f"sudo rm -rf {shlex.quote(temp)}",
                     timeout=10,
                 )
             except Exception:
@@ -374,12 +392,14 @@ class E2BDinDServiceEnvironment(SandboxEnvironment):
     async def _get_file_size(self, path: str, user: str | None) -> int:
         """Return file size in bytes. Raises FileNotFoundError if missing."""
         # stat -c %s works on GNU coreutils + busybox; -f %z is the BSD fallback.
+        # -L sizes what a link points to, which is what the read returns.
         exit_code, stdout, _ = await compose_exec(
             self.project,
             [
                 *self._service_exec(user),
                 *pinned_shell_command(
-                    'stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null', path
+                    'stat -L -c %s "$1" 2>/dev/null || stat -L -f %z "$1" 2>/dev/null',
+                    path,
                 ),
             ],
             timeout=10,
