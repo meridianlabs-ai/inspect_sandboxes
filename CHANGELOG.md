@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.4](https://github.com/meridianlabs-ai/inspect_sandboxes/compare/v0.6.3...v0.6.4) (2027-01-01)
+
+
+### Security
+
+* Daytona and E2B multi-service sandboxes run Docker 29.10.2 and Compose 5.8.1 ([#180](https://github.com/meridianlabs-ai/inspect_sandboxes/issues/180)) ([ce8d789](https://github.com/meridianlabs-ai/inspect_sandboxes/commit/ce8d78906582c976627fe700777c0c7b5e361b83))
+
+
+### Bug Fixes
+
+* stage oversized E2B exec commands in a sourced script ([#84](https://github.com/meridianlabs-ai/inspect_sandboxes/issues/84)) ([c6525be](https://github.com/meridianlabs-ai/inspect_sandboxes/commit/c6525be2bd9f40ca42233beabb6b940dcae2d414))
+
 ## [0.6.3](https://github.com/meridianlabs-ai/inspect_sandboxes/compare/v0.6.2...v0.6.3) (2026-12-21)
 
 
